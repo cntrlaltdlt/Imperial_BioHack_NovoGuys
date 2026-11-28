@@ -44,6 +44,7 @@ from biohack.bind.report import (
     write_targets_csv,
 )
 from biohack.bind.search import SearchSettings
+from biohack.bind.shortlist import shortlist_per_target, write_structures
 from biohack.bind.validate import redock_cofactor
 
 # Set once per worker process so the grids are loaded from cache a single time
@@ -260,6 +261,16 @@ def command_run(args: argparse.Namespace) -> int:
                 )
                 bad_poses += 1
 
+    if args.shortlist_out is not None:
+        promoted = shortlist_per_target(
+            docked, combined, target_ids, per_target=args.shortlist_size
+        )
+        rows = write_structures(args.shortlist_out, promoted)
+        print(
+            f"\nshortlist: {len(promoted)} molecules ({rows} spectra) -> {args.shortlist_out}",
+            file=sys.stderr,
+        )
+
     warnings = sanity_check(guesses, target_ids)
     if warnings:
         print("\nsanity checks:", file=sys.stderr)
@@ -419,6 +430,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="where to write the rank-1 poses",
     )
     run.add_argument("--no-poses", action="store_true", help="skip writing SDF poses")
+    run.add_argument(
+        "--shortlist-out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "also write the best molecules per target as a smaller structures.csv, "
+            "for a second full-effort pass over them"
+        ),
+    )
+    run.add_argument(
+        "--shortlist-size",
+        type=int,
+        default=40,
+        help="molecules kept per target by --shortlist-out",
+    )
     run.add_argument(
         "--selectivity-weight",
         type=float,

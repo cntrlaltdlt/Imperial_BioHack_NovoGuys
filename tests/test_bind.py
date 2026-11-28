@@ -826,3 +826,61 @@ class TestRegressions:
         guesses = choose_guesses(docked, affinity, selectivity, combined, [1])
         ids = [g.spectrum_id for g in guesses]
         assert len(ids) == len(set(ids))
+
+
+class TestShortlist:
+    """Narrowing the field between the cheap pass and the expensive one."""
+
+    @staticmethod
+    def _molecules(n: int) -> list[Molecule]:
+        return [Molecule(f"C{'C' * i}O", (f"{i:04d}",)) for i in range(n)]
+
+    def test_keeps_the_best_for_every_target(self):
+        from biohack.bind.shortlist import shortlist_per_target
+
+        molecules = self._molecules(10)
+        combined = np.full((10, 3), -5.0)
+        combined[2, 0] = -20.0  # clear leader for target 1
+        combined[7, 1] = -20.0  # ... target 2
+        combined[9, 2] = -20.0  # ... target 3
+        kept = shortlist_per_target(molecules, combined, [1, 2, 3], per_target=1)
+        assert {m.smiles for m in kept} == {
+            molecules[2].smiles,
+            molecules[7].smiles,
+            molecules[9].smiles,
+        }
+
+    def test_a_molecule_leading_two_targets_is_kept_once(self):
+        from biohack.bind.shortlist import shortlist_per_target
+
+        molecules = self._molecules(6)
+        combined = np.full((6, 2), -5.0)
+        combined[1, :] = -20.0
+        kept = shortlist_per_target(molecules, combined, [1, 2], per_target=1)
+        assert len(kept) == 1
+
+    def test_unmeasured_entries_are_never_promoted(self):
+        """An inf is "not docked here", and must not be shortlisted as a win."""
+        from biohack.bind.shortlist import shortlist_per_target
+
+        molecules = self._molecules(4)
+        combined = np.array([[np.inf], [-6.0], [np.inf], [-5.0]])
+        kept = shortlist_per_target(molecules, combined, [1], per_target=4)
+        assert {m.smiles for m in kept} == {molecules[1].smiles, molecules[3].smiles}
+
+    def test_round_trips_through_structures_csv(self, tmp_path):
+        """The second pass must rediscover the same molecules and spectra."""
+        from biohack.bind.shortlist import shortlist_per_target, write_structures
+
+        molecules = [
+            Molecule("CCO", ("0001", "0002")),  # one structure, two spectra
+            Molecule("CCCO", ("0003",)),
+        ]
+        combined = np.array([[-9.0], [-8.0]])
+        kept = shortlist_per_target(molecules, combined, [1], per_target=2)
+        path = tmp_path / "shortlist.csv"
+        assert write_structures(path, kept) == 3  # one row per spectrum
+
+        reread = read_structures(path)
+        assert {m.smiles for m in reread} == {"CCO", "CCCO"}
+        assert next(m for m in reread if m.smiles == "CCO").spectrum_ids == ("0001", "0002")
