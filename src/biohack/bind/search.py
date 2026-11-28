@@ -43,8 +43,8 @@ class SearchSettings:
     Attributes:
         n_steps: Metropolis steps per conformer in the rigid stage, each
             ending in a local minimisation.
-        n_refine: how many of the best rigid placements go on to the flexible
-            stage. 0 skips it.
+        n_refine: how many placements go on to refinement from each of the
+            two orderings, softened and honest. 0 skips refinement entirely.
         n_refine_steps: Metropolis steps during flexible refinement.
         temperature: acceptance temperature for uphill moves, in the scoring
             function's raw units (roughly kcal/mol).
@@ -62,12 +62,19 @@ class SearchSettings:
         steps_per_heavy_atom: the chain is lengthened for bigger molecules,
             which have more ways to be wrong. The budget is
             ``max(n_steps, steps_per_heavy_atom * heavy atoms)``.
+        keep_per_conformer: how many distinct local minima each conformer
+            contributes to the refinement shortlist. More than one matters:
+            the placement stage scores with a softened wall, so its favourite
+            basin is not always the right one, and refinement can only polish
+            a basin it was handed.
+        distinct_translation: how far apart two minima must be, in angstrom,
+            to count as different places rather than the same one twice.
         max_minimiser_iterations: cap on L-BFGS-B iterations per minimisation.
         seed: fixed so a rerun reproduces the same poses and scores.
     """
 
     n_steps: int = 24
-    n_refine: int = 4
+    n_refine: int = 3
     n_refine_steps: int = 6
     temperature: float = 1.0
     translation_sigma: float = 1.5
@@ -75,6 +82,8 @@ class SearchSettings:
     torsion_sigma: float = 0.7
     soft_repulsion: float = 0.25
     restart_probability: float = 0.25
+    keep_per_conformer: int = 3
+    distinct_translation: float = 1.5
     steps_per_heavy_atom: float = 1.5
     max_minimiser_iterations: int = 60
     seed: int = 20261129
@@ -263,30 +272,15 @@ def dock_conformers(
         tree = _rigid_tree(conformers.shape[1])
     type_indices = grids.indices_for(atoms)
 
-    # Stage 1 ranks with a softened repulsion. Keeping that order for the
-    # shortlist is the point of softening — it is what stops a nearly-right
-    # pose being dropped for clipping the protein. But the energies themselves
-    # are on the wrong scale, so they are recomputed at full strength before
-    # anything is compared against a refined pose.
-    shortlist = _rigid_stage(conformers, type_indices, grids, tree, settings)
-    best = min(
-        (
-            (
-                _total_energy(grids, conformers, type_indices, tree, index, parameters),
-                index,
-                parameters,
-            )
-            for _, index, parameters in shortlist
-        ),
-        key=lambda item: item[0],
-    )
+    pool = _rigid_stage(conformers, type_indices, grids, tree, settings)
+    best = min(pool, key=lambda item: item[0])
 
     if settings.n_refine > 0:
-        # Always polish at full repulsion, even for a molecule with nothing to
-        # turn: the placement was found against a softened wall, so without
-        # this a rigid molecule keeps whatever overlap the soft stage allowed.
+        # Always refine, even for a molecule with nothing to turn: the
+        # placement search only moves the molecule as a whole, so this is the
+        # only chance a pose gets to adjust itself to the site.
         refined = _refine_stage(
-            sorted(shortlist, key=lambda item: item[0])[: settings.n_refine],
+            sorted(pool, key=lambda item: item[0])[: settings.n_refine],
             conformers,
             type_indices,
             grids,
@@ -308,26 +302,6 @@ def dock_conformers(
         coords=objective.coords(parameters),
         torsion_angles=parameters[6:].copy(),
     )
-
-
-def _total_energy(
-    grids: GridMaps,
-    conformers: np.ndarray,
-    type_indices: np.ndarray,
-    tree: TorsionTree,
-    conformer_index: int,
-    parameters: np.ndarray,
-) -> float:
-    """Receptor energy plus ligand strain, at full repulsion."""
-    objective = _Objective(
-        grids,
-        conformers[conformer_index],
-        type_indices,
-        tree,
-        flexible=len(parameters) > 6,
-    )
-    receptor_energy, internal = objective.split_energy(parameters)
-    return receptor_energy + internal
 
 
 def _rigid_tree(n_atoms: int) -> TorsionTree:
@@ -352,11 +326,12 @@ def _rigid_stage(
     tree: TorsionTree,
     settings: SearchSettings,
 ) -> list[tuple[float, int, np.ndarray]]:
-    """Place every conformer, with the steric wall softened.
+    """Place every conformer, rigidly, over position and orientation.
 
-    Returns the best `(soft energy, conformer index, parameters)` for each
-    conformer. The energies are on the softened scale and are only good for
-    shortlisting; the caller rescores them properly.
+    Returns several `(energy, conformer index, parameters)` per conformer: its
+    best few *distinct* local minima, not just its best one, because the best
+    one is not reliably the right one and refinement can only polish a basin it
+    was handed. Energies are on the real scale and include ligand strain.
     """
     pocket = grids.pocket
     bounds = _bounds(grids, 0)
@@ -371,7 +346,7 @@ def _rigid_stage(
         # independent of how many came before it, so results do not shift when
         # the conformer count changes.
         rng = np.random.default_rng([settings.seed, conformer_index])
-        objective = _Objective(
+        soft = _Objective(
             grids,
             conformer,
             type_indices,
@@ -379,13 +354,34 @@ def _rigid_stage(
             flexible=False,
             repulsion_weight=settings.soft_repulsion,
         )
-        strain = objective.internal_energy(conformer)
+        hard = _Objective(grids, conformer, type_indices, tree, flexible=False)
+        strain = hard.internal_energy(conformer)
+
+        def settle(start: np.ndarray) -> tuple[float, np.ndarray]:
+            """Relax a trial pose two ways and keep whichever is really better.
+
+            Straight down the real energy surface is the honest route and is
+            usually right. Going via the softened wall first lets a pose that
+            is nearly right but overlapping slide into place instead of being
+            bounced off it.
+
+            Neither route wins on its own. Softening everything buries the
+            ligand in the protein, where the soft surface has its minima, and
+            our large validation case drops from -26.9 to -9.7. Never softening
+            loses the clashing-but-nearly-right poses, which is what the other
+            case needs. Both are cheap next to a wasted Monte Carlo step, and
+            the comparison is made on the real function, so taking the better
+            of the two cannot be worse than either.
+            """
+            direct = _minimise(hard, start, bounds, settings.max_minimiser_iterations)
+            _, relaxed = _minimise(soft, start, bounds, settings.max_minimiser_iterations)
+            via_soft = _minimise(hard, relaxed, bounds, settings.max_minimiser_iterations)
+            return min(direct, via_soft, key=lambda item: item[0])
 
         current = np.concatenate([rng.uniform(pocket.lower, pocket.upper), _random_rotvec(rng)])
-        current_energy, current = _minimise(
-            objective, current, bounds, settings.max_minimiser_iterations
-        )
-        best_energy, best_parameters = current_energy, current
+        current_energy, current = settle(current)
+        minima: list[tuple[float, np.ndarray]] = []
+        _remember(minima, current_energy, current, settings)
 
         for _ in range(n_steps):
             if rng.random() < settings.restart_probability:
@@ -406,20 +402,44 @@ def _rigid_stage(
                     * Rotation.from_rotvec(trial[3:6])
                 ).as_rotvec()
 
-            energy, parameters = _minimise(
-                objective, trial, bounds, settings.max_minimiser_iterations
-            )
+            energy, parameters = settle(trial)
             delta = energy - current_energy
             if delta < 0 or rng.random() < np.exp(-min(delta, 700.0) / settings.temperature):
                 current_energy, current = energy, parameters
-            if energy < best_energy:
-                best_energy, best_parameters = energy, parameters
+            _remember(minima, energy, parameters, settings)
 
         # The rigid stage does not vary the strain, but conformers differ in it,
         # so it has to be in the comparison between them.
-        placements.append((best_energy + strain, conformer_index, best_parameters))
+        placements += [
+            (energy + strain, conformer_index, parameters) for energy, parameters in minima
+        ]
 
     return placements
+
+
+def _remember(
+    minima: list[tuple[float, np.ndarray]],
+    energy: float,
+    parameters: np.ndarray,
+    settings: SearchSettings,
+) -> None:
+    """Keep a conformer's best few distinct minima, in place.
+
+    Two placements count as the same when their centroids are close; the better
+    of the pair is kept. Without that the list fills up with one basin found
+    over and over, which is exactly what a Metropolis chain does.
+    """
+    for index, (seen_energy, seen_parameters) in enumerate(minima):
+        if (
+            np.linalg.norm(seen_parameters[0:3] - parameters[0:3])
+            < settings.distinct_translation
+        ):
+            if energy < seen_energy:
+                minima[index] = (energy, parameters)
+            return
+    minima.append((energy, parameters))
+    minima.sort(key=lambda item: item[0])
+    del minima[settings.keep_per_conformer :]
 
 
 def _refine_stage(

@@ -84,14 +84,23 @@ large ligand random-walks and never finds the far side of the box. On our
 hardest validation case the chain reached −8.1 without restarts and −26.9 with
 them, for the same budget.
 
-Placement also softens the steric wall, scoring the repulsion term at a quarter
+Every trial pose is relaxed twice and the better result kept: once straight
+down the real energy surface, and once via a softened steric wall at quarter
 weight. This is why the grids keep the repulsion on its own stack rather than
-folded in with everything else. The reason is a specific failure we measured
-rather than guessed: put a generated conformer 1.0 Å off the bound shape into
-its crystal pose and it scores −0.7, because it clips the protein, so it is
-discarded long before anything can relax it — yet relaxing it reaches −11.3
-*without moving*. A quarter-strength wall keeps such a pose alive to be given
-that chance.
+folded in with everything else.
+
+The soft route exists because of a specific failure we measured rather than
+guessed: put a generated conformer 1.0 Å off the bound shape into its crystal
+pose and it scores −0.7, because it clips the protein, so it is discarded long
+before anything can relax it — yet relaxing it reaches −11.3 *without moving*.
+
+Doing it twice, rather than just softening, is also measured. Softening the
+search itself fails in the opposite direction: the soft surface has its minima
+*inside* the protein, so the ligand slides in and the real site stops being a
+minimum at all. Our large validation case went from −26.9 to −9.7 that way, and
+the other case needs the soft route to work. The two failures are not a
+trade-off to tune between — the comparison is made on the real function, so
+taking the better of the two routes cannot be worse than either.
 
 **Refinement.** The shortlist is then re-minimised at full repulsion, with the
 rotatable bonds free if the molecule has any. Two things make this necessary
