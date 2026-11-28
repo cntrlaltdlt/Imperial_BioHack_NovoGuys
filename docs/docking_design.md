@@ -172,17 +172,36 @@ Measured on this machine (`uv run biohack-bind redock`, seed 20261129):
 
 | Cofactor | Target | Heavy atoms | Torsions | Mode | RMSD | Score |
 | --- | --- | --- | --- | --- | --- | --- |
-| NDP (NADPH) | 1 | 48 | 13 | rigid | **0.15 Å** | −15.29 |
-| NDP (NADPH) | 1 | 48 | 13 | full | 9.1 Å | −11.83 |
-| HH2 | 2 | 22 | 5 | rigid | **0.20 Å** | −11.89 |
-| HH2 | 2 | 22 | 5 | full | 7.0 Å | −9.62 |
+| NDP (NADPH) | 1 | 48 | 13 | rigid | **0.15 Å** | −15.18 |
+| NDP (NADPH) | 1 | 48 | 13 | full | 13.3 Å | −11.60 |
+| HH2 | 2 | 22 | 5 | rigid | **0.16 Å** | −11.48 |
+| HH2 | 2 | 22 | 5 | full | 6.9 Å | −9.17 |
 
-An earlier revision of this note reported 0.33 Å and a *positive* score of
-+4.92, and read the latter as a receptor-preparation problem. It was not. It
-was a defect: the placement stage scored against a softened steric wall and
-nothing re-minimised the result at full strength unless the molecule had a
-rotatable bond, so a clash was being reported as an answer. Both numbers above
-are from the fixed code.
+Two defects had to be fixed before these numbers meant anything, and both are
+worth recording because neither was in the search.
+
+**The placement stage scored soft poses hard.** It ranks against a softened
+steric wall, so its poses sit slightly inside the protein, and nothing
+re-minimised the result at full strength unless the molecule had a rotatable
+bond. A clash was being reported as an answer. An earlier revision of this
+note reported 0.33 Å and a *positive* score of +4.92 for HH2 rigid, and read
+the latter as a receptor-preparation problem. It was not.
+
+**The cofactor itself was the wrong molecule.** A PDB file records which atoms
+are bonded but not the bond orders, so a cofactor read straight out of one has
+every bond single: an aromatic pterin ring system comes back saturated and
+puckered, with the wrong shape, the wrong rigidity and the wrong atom types.
+Bond orders are now taken from the known structure of each cofactor and only
+the orders — the crystal coordinates are untouched. The RMSD comparison also
+matched the rebuilt molecule onto the crystal one atom by atom, which fails
+outright when the two are written as different tautomers; both are now compared
+as bare skeletons, elements and connectivity, which is what a positional RMSD
+needs.
+
+This second fix barely moves the headline numbers, and that is the point: it
+makes them numbers *about the real cofactor*. The 9.1 Å this note previously
+reported for NDP full was a faithful measurement of a molecule that does not
+exist.
 
 **Rigid mode** passes on both cofactors. That is the result that says the
 energy landscape and the optimiser are right, and it is the reason to trust a
@@ -192,13 +211,18 @@ pose this engine produces at all.
 "the search is not good enough" would be the wrong lesson.
 
 For HH2 we traced it. The conformer generator is not the problem: its best
-conformer is 1.05 Å from the bound shape. The search is not the problem either.
+conformer is 1.0 Å from the bound shape. The search is not the problem either.
 Place that conformer in the crystal pose and refine it, and it settles at −11.3
 while *staying* at 1.1 Å — the right answer is reachable and the optimiser
 reaches it. But the pose the search prefers, 7 Å away, scores −12.6. The
 scoring function simply likes the wrong site about 1.3 kcal/mol more than the
 right one. No amount of searching fixes being told the wrong thing, and we
 stopped tuning the search once we could show that.
+
+NDP is the harder case and fails one step earlier. With the bond orders right
+its closest generated conformer is 2.0 Å from the bound shape, not 1.0 Å, so
+for NDP the conformer set really is part of the problem as well — thirteen
+rotatable bonds is more than thirty-two conformers can cover.
 
 That is a known characteristic of empirical scoring functions on large, floppy,
 highly polar ligands in solvent-exposed sites, which is exactly what both of
