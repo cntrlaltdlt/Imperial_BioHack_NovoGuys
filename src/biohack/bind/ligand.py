@@ -115,6 +115,40 @@ def check_druglike(mol: Chem.Mol, limits: LigandFilter) -> None:
         raise LigandError(f"charge {charge:+d} out of range")
 
 
+def _nitrogen_accepts(atom: Chem.Atom) -> bool:
+    """Whether a nitrogen has a lone pair available to accept a hydrogen bond.
+
+    Not every nitrogen does, and treating them all as acceptors is expensive:
+    the hydrogen-bond term is the heaviest-weighted one in the scoring
+    function, so it systematically over-scores amide- and amine-rich molecules
+    and biases the ranking towards them.
+
+    A nitrogen does not accept when its lone pair is spoken for:
+
+    * it carries a positive formal charge (ammonium, guanidinium, pyridinium);
+    * it is an amide or sulfonamide nitrogen, the lone pair being conjugated
+      into the adjacent carbonyl or sulfonyl;
+    * it is a pyrrole-type aromatic nitrogen, the lone pair being part of the
+      aromatic sextet.
+    """
+    if atom.GetFormalCharge() > 0:
+        return False
+    if atom.GetIsAromatic() and atom.GetTotalDegree() - atom.GetTotalNumHs() >= 3:
+        return False  # three ring/substituent bonds: the lone pair is in the ring
+    if atom.GetIsAromatic() and atom.GetDegree() >= 3:
+        return False
+    for neighbour in atom.GetNeighbors():
+        if neighbour.GetSymbol() not in ("C", "S", "P"):
+            continue
+        for bond in neighbour.GetBonds():
+            other = bond.GetOtherAtom(neighbour)
+            if other.GetIdx() == atom.GetIdx():
+                continue
+            if bond.GetBondType() == Chem.BondType.DOUBLE and other.GetSymbol() in ("O", "S"):
+                return False  # amide, sulfonamide, phosphoramide
+    return True
+
+
 def _type_atoms(mol: Chem.Mol, heavy_indices: list[int]) -> AtomTable:
     """Vina typing for ligand heavy atoms, in `heavy_indices` order.
 
@@ -139,7 +173,6 @@ def _type_atoms(mol: Chem.Mol, heavy_indices: list[int]) -> AtomTable:
         elif element in HALOGENS:
             hydrophobic[position] = True
         elif element in ("N", "O"):
-            acceptor[position] = True
             # The molecule has had explicit hydrogens added by now, so implicit
             # counts are zero and the attached hydrogens have to be counted as
             # neighbours. Getting this wrong silently removes every ligand
@@ -147,6 +180,9 @@ def _type_atoms(mol: Chem.Mol, heavy_indices: list[int]) -> AtomTable:
             donor[position] = any(
                 neighbour.GetAtomicNum() == 1 for neighbour in atom.GetNeighbors()
             ) or atom.GetTotalNumHs() > 0
+            # Oxygen essentially always has a free lone pair; nitrogen often
+            # does not.
+            acceptor[position] = element == "O" or _nitrogen_accepts(atom)
         elif element in METALS:
             donor[position] = True
         # S and P stay polar with no hydrogen bonding, as in Vina.
