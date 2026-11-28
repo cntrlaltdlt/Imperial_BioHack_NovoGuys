@@ -132,14 +132,35 @@ and measure the symmetry-corrected RMSD from where crystallography put it.
 `biohack-bind redock` runs this.
 
 Rigid mode starts from the crystal conformer and tests the scoring function and
-the placement search. Both cofactors come back on top of themselves, which is
-the result that says the energy landscape and the optimiser are right.
+the placement search. Full mode throws the crystal geometry away and rebuilds
+from SMILES, exactly as a real run does, and is harder.
 
-Full mode throws the crystal geometry away and rebuilds from SMILES, exactly as
-a real run does, and is harder. Both validation cases are nucleotide cofactors
-with twelve or more rotatable bonds, which is the worst case for this approach
-and well outside what we actually have to dock: the candidate set tops out at 13
-torsions with a median of 5, and at 48 heavy atoms with a median of 22.
+Measured on this machine (`uv run biohack-bind redock`, seed 20261129):
+
+| Cofactor | Target | Mode | RMSD | Score |
+| --- | --- | --- | --- | --- |
+| NDP | 1 | rigid | **0.33 A** | -13.97 |
+| NDP | 1 | full | 8.87 A | -10.42 |
+| HH2 | 2 | rigid | 6.63 A | +4.92 |
+| HH2 | 2 | full | 3.01 A | -10.28 |
+
+Only one of the four lands where crystallography put it, and that is worth
+stating plainly rather than rounding up.
+
+NDP rigid is the case that works, and it is the one that tests what rigid mode
+is meant to test: given the right conformer, the energy landscape and the
+optimiser find the right place in the box. HH2 rigid fails with a *positive*
+score, which is a different kind of failure -- the crystal conformer clashes
+with the rigid receptor as we have typed it, so no placement of it scores well.
+That points at receptor preparation for that site, not at the search.
+
+Both validation cases are nucleotide cofactors with twelve or more rotatable
+bonds, which is the worst case for this approach and well outside what we
+actually have to dock: the candidate set tops out at 13 torsions with a median
+of 5, and at 48 heavy atoms with a median of 22. So these numbers are a floor
+rather than an expectation. They are still the only honest evidence we have, and
+what they support is ranking molecules against each other -- which is what
+`targets.csv` needs -- rather than the submitted poses being close to the truth.
 
 ## Known weaknesses
 
