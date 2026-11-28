@@ -884,3 +884,50 @@ class TestShortlist:
         reread = read_structures(path)
         assert {m.smiles for m in reread} == {"CCO", "CCCO"}
         assert next(m for m in reread if m.smiles == "CCO").spectrum_ids == ("0001", "0002")
+
+
+class TestSharding:
+    """Splitting one pass across machines."""
+
+    @staticmethod
+    def _molecules(n: int) -> list[Molecule]:
+        return [Molecule(f"M{i}", (f"{i:04d}",)) for i in range(n)]
+
+    def test_shards_partition_the_work_exactly(self):
+        """Every molecule is docked once: no gaps, no duplicates."""
+        from biohack.bind.cli import _apply_shard
+
+        molecules = self._molecules(50)
+        for total in (2, 3, 4, 7):
+            shares = [_apply_shard(molecules, (i, total)) for i in range(1, total + 1)]
+            seen = [m.smiles for share in shares for m in share]
+            assert sorted(seen) == sorted(m.smiles for m in molecules)
+            assert len(seen) == len(set(seen))
+
+    def test_shares_are_evenly_sized(self):
+        """Interleaving, so no machine gets all the big slow molecules."""
+        from biohack.bind.cli import _apply_shard
+
+        molecules = self._molecules(100)
+        sizes = [len(_apply_shard(molecules, (i, 3))) for i in (1, 2, 3)]
+        assert max(sizes) - min(sizes) <= 1
+
+    def test_no_shard_means_everything(self):
+        from biohack.bind.cli import _apply_shard
+
+        molecules = self._molecules(10)
+        assert _apply_shard(molecules, None) == molecules
+
+    @pytest.mark.parametrize("text", ["0/3", "4/3", "3", "a/b", "-1/3"])
+    def test_rejects_a_nonsense_shard(self, text):
+        import argparse
+
+        from biohack.bind.cli import _parse_shard
+
+        with pytest.raises(argparse.ArgumentTypeError):
+            _parse_shard(text)
+
+    def test_parses_a_valid_shard(self):
+        from biohack.bind.cli import _parse_shard
+
+        assert _parse_shard("2/3") == (2, 3)

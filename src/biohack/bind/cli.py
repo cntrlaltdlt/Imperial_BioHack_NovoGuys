@@ -163,12 +163,41 @@ def command_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_shard(text: str) -> tuple[int, int]:
+    """Parse `i/n`: dock only part i of n, counting from 1."""
+    index, _, total = text.partition("/")
+    try:
+        index_value, total_value = int(index), int(total)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected i/n, got {text!r}") from None
+    if total_value < 1 or not 1 <= index_value <= total_value:
+        raise argparse.ArgumentTypeError(f"shard {text!r} is out of range")
+    return index_value, total_value
+
+
+def _apply_shard(molecules: list[Molecule], shard: tuple[int, int] | None) -> list[Molecule]:
+    """Take one share of the molecules, for splitting a run across machines.
+
+    Shares are interleaved rather than contiguous. Molecules are ordered by
+    canonical SMILES, which correlates with size, so contiguous blocks would
+    hand one machine all the small fast molecules and another all the large
+    slow ones; taking every n-th gives each machine the same mix.
+
+    The split is a pure function of the structures file, so every machine
+    computes the same shares without needing to agree on anything but `i/n`.
+    """
+    if shard is None:
+        return molecules
+    index, total = shard
+    return molecules[index - 1 :: total]
+
+
 def _load_molecules(args: argparse.Namespace) -> list[Molecule]:
     if args.candidates is not None:
         path = args.candidates_file
         molecules = read_candidates(path, limit=args.candidates or None)
         print(f"loaded {len(molecules)} test molecules from {path}", file=sys.stderr)
-        return molecules
+        return _apply_shard(molecules, args.shard)
     catalogue = build_catalogue(
         candidates=args.candidates_file, library=args.library_file
     )
@@ -178,7 +207,14 @@ def _load_molecules(args: argparse.Namespace) -> list[Molecule]:
         f"({len(catalogue)} local structures available to resolve bare InChIKeys)",
         file=sys.stderr,
     )
-    return molecules
+    shared = _apply_shard(molecules, args.shard)
+    if args.shard is not None:
+        index, total = args.shard
+        print(
+            f"shard {index}/{total}: docking {len(shared)} of them",
+            file=sys.stderr,
+        )
+    return shared
 
 
 def command_run(args: argparse.Namespace) -> int:
@@ -430,6 +466,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="where to write the rank-1 poses",
     )
     run.add_argument("--no-poses", action="store_true", help="skip writing SDF poses")
+    run.add_argument(
+        "--shard",
+        type=_parse_shard,
+        default=None,
+        metavar="i/n",
+        help=(
+            "dock only share i of n, for splitting one pass across machines. "
+            "Each machine writes its own cache; merge the caches and re-run "
+            "without --shard to collect the answers"
+        ),
+    )
     run.add_argument(
         "--shortlist-out",
         type=Path,
