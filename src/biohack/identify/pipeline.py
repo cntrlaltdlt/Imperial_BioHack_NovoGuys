@@ -52,27 +52,28 @@ class Query:
 
 def read_queries(path: str | Path) -> list[Query]:
     """Read extracted spectra, inferring a precursor where none was printed."""
-    queries = []
-    for metadata, mz, intensity in parse_mgf(path):
-        order = np.argsort(mz)
-        mz, intensity = mz[order], intensity[order]
+    return [query_from_block(*block) for block in parse_mgf(path)]
 
-        precursor = _stated_precursor(metadata)
-        if precursor is None:
-            precursor = _implied_precursor(mz, intensity)
 
-        ion_mode = metadata.get("IONMODE", "").lower()
-        charge = metadata.get("CHARGE", "")
-        positive = None
-        if ion_mode.startswith("pos") or charge.endswith("+"):
-            positive = True
-        elif ion_mode.startswith("neg") or charge.endswith("-"):
-            positive = False
+def query_from_block(metadata: dict[str, str], mz: np.ndarray, intensity: np.ndarray) -> Query:
+    """Turn one MGF block's header and peaks into a search query."""
+    mz, intensity = np.asarray(mz, float), np.asarray(intensity, float)
+    order = np.argsort(mz)
+    mz, intensity = mz[order], intensity[order]
 
-        queries.append(
-            Query(metadata.get("TITLE", "?"), mz, intensity, precursor, positive)
-        )
-    return queries
+    precursor = _stated_precursor(metadata)
+    if precursor is None:
+        precursor = _implied_precursor(mz, intensity)
+
+    ion_mode = metadata.get("IONMODE", "").lower()
+    charge = metadata.get("CHARGE", "")
+    positive = None
+    if ion_mode.startswith("pos") or charge.endswith("+"):
+        positive = True
+    elif ion_mode.startswith("neg") or charge.endswith("-"):
+        positive = False
+
+    return Query(metadata.get("TITLE", "?"), mz, intensity, precursor, positive)
 
 
 def _stated_precursor(metadata: dict[str, str]) -> float | None:

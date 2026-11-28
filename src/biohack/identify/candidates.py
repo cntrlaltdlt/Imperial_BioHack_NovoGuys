@@ -197,6 +197,21 @@ def best_candidate(
     mass_tolerance: float = 0.5,
 ) -> tuple[Candidate, float, str] | None:
     """Return the candidate that best explains the peaks, if any fits the mass."""
+    scored = score_candidates(
+        candidates, peak_mz, peak_intensity, precursor, positive, mass_tolerance
+    )
+    return scored[0] if scored else None
+
+
+def score_candidates(
+    candidates: list[Candidate],
+    peak_mz: np.ndarray,
+    peak_intensity: np.ndarray,
+    precursor: float,
+    positive: bool | None,
+    mass_tolerance: float = 0.5,
+) -> list[tuple[Candidate, float, str]]:
+    """Score every candidate whose mass fits the precursor, best first."""
     masses = np.array([candidate.mass for candidate in candidates])
     scored: list[tuple[float, Candidate, str]] = []
 
@@ -214,7 +229,5 @@ def best_candidate(
             )
             scored.append((score, candidate, adduct))
 
-    if not scored:
-        return None
-    score, candidate, adduct = max(scored, key=lambda item: item[0])
-    return candidate, score, adduct
+    scored.sort(key=lambda item: -item[0])
+    return [(candidate, score, adduct) for score, candidate, adduct in scored]

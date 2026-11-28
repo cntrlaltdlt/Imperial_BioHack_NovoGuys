@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NovoGuys · Spectra → Molecules → Binders</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">⌁</span>
+      <div>
+        <h1>NovoGuys pipeline viewer</h1>
+        <p class="sub">Images → peaks → molecules → binders, shown stage by stage</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="overview" class="active">Overview</button>
+      <button role="tab" data-tab="explorer">Image explorer</button>
+      <button role="tab" data-tab="binders">Binders</button>
+    </nav>
+    <div class="controls">
+      <label class="field">
+        <span>Images</span>
+        <select id="source"></select>
+      </label>
+      <button id="theme" class="ghost" title="Toggle light/dark">◐</button>
+      <span id="status-pill" class="pill">connecting…</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- Overview -->
+    <section id="tab-overview" class="tab active">
+      <div class="card">
+        <h2>How the pipeline works</h2>
+        <ol class="flow" id="flow"></ol>
+      </div>
+      <div class="tiles" id="tiles"></div>
+      <div class="grid2">
+        <div class="card">
+          <h2>Header fields read off the images</h2>
+          <p class="hint">Number of spectra whose MGF block carries each field. Only fields printed on the picture are written.</p>
+          <div id="field-chart"></div>
+        </div>
+        <div class="card">
+          <h2>Backend status</h2>
+          <div id="deps"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Explorer -->
+    <section id="tab-explorer" class="tab">
+      <div class="explorer">
+        <aside class="sidebar card">
+          <input id="filter" type="search" placeholder="Filter by ID, e.g. 0578" aria-label="Filter images">
+          <div class="count" id="image-count"></div>
+          <ul id="image-list" class="image-list"></ul>
+        </aside>
+        <div class="stages" id="stages">
+          <div class="card empty">Pick an image on the left to run the extractor on it and follow each stage.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Binders -->
+    <section id="tab-binders" class="tab">
+      <div class="card">
+        <h2>Binders matched to proteins</h2>
+        <p class="hint">From <code>targets.csv</code>: up to three ranked spectrum IDs per protein, with the structure each one was identified as and the docking pocket from <code>pockets.csv</code>.</p>
+      </div>
+      <div id="binder-cards" class="binder-grid"></div>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

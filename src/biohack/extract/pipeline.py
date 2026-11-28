@@ -36,11 +36,18 @@ class _Label:
     adduct: str | None
 
 
-def extract_image(path: str | Path) -> list[Spectrum]:
-    """Extract every spectrum drawn in one image, top panel first."""
+def extract_image(path: str | Path, trace: dict | None = None) -> list[Spectrum]:
+    """Extract every spectrum drawn in one image, top panel first.
+
+    Pass a dict as `trace` to have the intermediate results (panels, ticks,
+    sticks, labels, calibration) recorded into it, e.g. for the web viewer.
+    """
     path = Path(path)
     darkness = load_darkness(str(path))
     panels = find_panels(darkness)
+    if trace is not None:
+        trace["image_size"] = [int(darkness.shape[1]), int(darkness.shape[0])]
+        trace["panels"] = panels
     if not panels:
         return [Spectrum(path.stem)]
 
@@ -49,19 +56,30 @@ def extract_image(path: str | Path) -> list[Spectrum]:
     clean = ocr.erase_horizontal_lines(clean, 4 * text_height)
 
     # Stacked panels share one x-axis; only the bottom one has tick numbers.
-    rough = _calibrate_from_ticks(darkness, clean, panels[-1], text_height)
+    rough = _calibrate_from_ticks(darkness, clean, panels[-1], text_height, trace)
+    if trace is not None:
+        trace["text_height"] = text_height
+        trace["rough_calibration"] = rough
+        trace["calibration_source"] = "ticks" if rough is not None else None
 
     readings = []
     for panel in panels:
         sticks = find_sticks(darkness, panel)
         labels, other_text = _read_panel_text(clean, panel, sticks, rough, text_height)
         readings.append((sticks, labels, other_text))
+    if trace is not None:
+        trace["readings"] = readings
     if rough is None:
         rough = _calibrate_from_label_positions(readings)
+        if trace is not None and rough is not None:
+            trace["rough_calibration"] = rough
+            trace["calibration_source"] = "label positions"
     if rough is None:
         return [Spectrum(_spectrum_id(path.stem, i, len(panels))) for i in range(len(panels))]
 
     calibration = _refine(rough, readings)
+    if trace is not None:
+        trace["calibration"] = calibration
 
     spectra = []
     for index, (sticks, labels, other_text) in enumerate(readings):
@@ -82,11 +100,18 @@ def _spectrum_id(stem: str, index: int, n_panels: int) -> str:
 
 
 def _calibrate_from_ticks(
-    darkness: np.ndarray, clean: np.ndarray, panel: Panel, text_height: int
+    darkness: np.ndarray,
+    clean: np.ndarray,
+    panel: Panel,
+    text_height: int,
+    trace: dict | None = None,
 ) -> Calibration | None:
     """Read the tick numbers under the axis and fit pixel column to m/z."""
     ink = darkness > INK
     ticks = find_tick_columns(ink, panel)
+    if trace is not None:
+        trace["ticks"] = ticks
+        trace["tick_readings"] = []
     if len(ticks) < 2:
         return None
     pitch = float(np.median(np.diff(ticks)))
@@ -111,6 +136,8 @@ def _calibrate_from_ticks(
         if abs(nearest - box.centre_x) <= 0.4 * pitch:
             columns.append(nearest)
             values.append(value)
+            if trace is not None:
+                trace["tick_readings"].append((nearest, value))
     return fit_from_ticks(columns, values)
 
 

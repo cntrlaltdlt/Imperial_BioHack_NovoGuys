@@ -16,6 +16,7 @@ dependencies = [
 [project.scripts]
 biohack-extract = "biohack.extract.cli:main"
 biohack-identify = "biohack.identify.cli:main"
+biohack-web = "biohack.web.server:main"
 
 [build-system]
 requires = ["hatchling"]

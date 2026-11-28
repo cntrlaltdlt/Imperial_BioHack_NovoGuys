@@ -103,3 +103,11 @@ The remaining 25% is judged by hand from the repository and the video, in four e
 ## How to reproduce our submission
 
 <!-- Teams: replace this line with your commands. -->
+
+### Pipeline viewer (front end)
+
+```bash
+uv run biohack-web --open    # http://127.0.0.1:8000, local only, no network calls
+```
+
+A local website that runs each stage on any image you pick and shows its working: the panels, ticks and sticks found (drawn over the image), the m/z calibration and label residuals, the extracted peaks and MGF block, the library hits with a mirror plot, the candidate scores and the final decision, and the binder guesses per protein. Images and results are read from `data/` and `submission_files/` at request time, so the site's own files contain no data. Use the "Invented example spectra" source for screenshots or demos.
