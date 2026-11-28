@@ -22,7 +22,9 @@ from biohack.identify.search import LibrarySearch
 
 # Peaks below this fraction of the tallest are usually too small to label,
 # so their m/z comes from a pixel position rather than printed text.
-LABEL_THRESHOLD = 0.15
+from biohack.identify.search import LABELLED_INTENSITY
+
+LABEL_THRESHOLD = LABELLED_INTENSITY
 PIXEL_ERROR = 0.25  # Da, typical for a peak measured off the plot
 
 

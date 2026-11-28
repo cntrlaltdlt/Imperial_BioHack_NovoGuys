@@ -30,7 +30,15 @@ from biohack.identify.library import Library
 BIN_WIDTH = 1.0  # Da, wide enough to absorb pixel-measurement error
 SHORTLIST_SIZE = 150
 # How far apart two peaks may be and still count as the same peak.
-MATCH_TOLERANCE = 0.45  # Da
+# Measured against confident library matches on the real images, a peak our
+# extractor read from a printed label lands within ~0.001 Da, while one
+# measured from pixels scatters by ~0.05 Da (0.2 Da at the tail). A single
+# tolerance has to cover the worse case and so throws away the precision of
+# the better one, hence two.
+MATCH_TOLERANCE = 0.45  # Da, for a peak measured from pixel positions
+LABELLED_TOLERANCE = 0.02  # Da, for a peak whose m/z was printed on the figure
+# Peaks at least this tall are the ones figures bother to label.
+LABELLED_INTENSITY = 0.15
 # A peak this close to the precursor is the survivor ion, which says little
 # about structure, so it is left out of the comparison.
 PRECURSOR_EXCLUSION = 1.5  # Da
@@ -205,11 +213,16 @@ def greedy_cosine(
     library_intensity: np.ndarray,
     precursor: float | None = None,
     tolerance: float = MATCH_TOLERANCE,
+    per_peak_tolerance: bool = True,
 ) -> float:
     """Cosine similarity where each peak may be used in at most one pair.
 
     Pairs are taken in order of how much they contribute, so a tall peak
     claims its partner before a small neighbour can.
+
+    With `per_peak_tolerance`, a tall query peak is held to a much tighter
+    match than a faint one, because that is how accurately we read it: tall
+    peaks carry a printed m/z, faint ones were measured off the pixels.
     """
     if query_mz.size == 0 or library_mz.size == 0:
         return 0.0
@@ -223,9 +236,14 @@ def greedy_cosine(
     if norm == 0:
         return 0.0
 
+    if per_peak_tolerance:
+        limits = np.where(query_intensity >= LABELLED_INTENSITY, LABELLED_TOLERANCE, tolerance)
+    else:
+        limits = np.full(query_mz.size, tolerance)
+
     # Every pair of peaks within tolerance, best contribution first.
-    left = np.searchsorted(library_mz, query_mz - tolerance, side="left")
-    right = np.searchsorted(library_mz, query_mz + tolerance, side="right")
+    left = np.searchsorted(library_mz, query_mz - limits, side="left")
+    right = np.searchsorted(library_mz, query_mz + limits, side="right")
     pairs = []
     for query_index in range(query_mz.size):
         for library_index in range(left[query_index], right[query_index]):
