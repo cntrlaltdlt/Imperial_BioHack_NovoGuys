@@ -3,77 +3,136 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NovoGuys · Spectra → Molecules → Binders</title>
+  <meta name="color-scheme" content="dark light">
+  <title>Needles in a Haystack · NovoGuys pipeline viewer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0c0e'/%3E%3Cpath d='M6 25h20M10 25V17M15 25V7M20 25V13M24 25v-5' stroke='%237fdcb0' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
+
   <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">⌁</span>
-      <div>
-        <h1>NovoGuys pipeline viewer</h1>
-        <p class="sub">Images → peaks → molecules → binders, shown stage by stage</p>
+    <div class="topbar-inner">
+      <a class="brand" href="#" data-tab-link="overview" aria-label="Needles in a Haystack, overview">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" class="brand-bg"/>
+          <path d="M6 25h20M10 25V17M15 25V7M20 25V13M24 25v-5" class="brand-sticks"/>
+        </svg>
+        <span class="brand-text">
+          <span class="brand-title">Needles in a Haystack</span>
+          <span class="brand-sub">NovoGuys · pipeline viewer</span>
+        </span>
+      </a>
+
+      <nav class="tabs" role="tablist" aria-label="Sections">
+        <button role="tab" id="tab-btn-overview" aria-controls="tab-overview" aria-selected="true" data-tab="overview">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h4l2-5 3 10 2-5h3"/></svg>Overview
+        </button>
+        <button role="tab" id="tab-btn-explorer" aria-controls="tab-explorer" aria-selected="false" data-tab="explorer" tabindex="-1">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 13V9M10 13V7M14 13v-2"/></svg>Explorer
+        </button>
+        <button role="tab" id="tab-btn-binders" aria-controls="tab-binders" aria-selected="false" data-tab="binders" tabindex="-1">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="10" r="3.2"/><circle cx="14" cy="6" r="2.2"/><circle cx="14" cy="14" r="2.2"/><path d="M9.8 8.8 12 7M9.8 11.2 12 13"/></svg>Binders
+        </button>
+      </nav>
+
+      <div class="controls">
+        <label class="select-wrap">
+          <span class="sr-only">Image source</span>
+          <select id="source" aria-label="Image source"></select>
+        </label>
+        <button id="status-pill" class="pill" type="button" aria-label="System status">connecting…</button>
+        <button id="theme" class="icon-btn" type="button" aria-label="Toggle light or dark theme">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" class="fill"/></svg>
+        </button>
       </div>
     </div>
-    <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="overview" class="active">Overview</button>
-      <button role="tab" data-tab="explorer">Image explorer</button>
-      <button role="tab" data-tab="binders">Binders</button>
-    </nav>
-    <div class="controls">
-      <label class="field">
-        <span>Images</span>
-        <select id="source"></select>
-      </label>
-      <button id="theme" class="ghost" title="Toggle light/dark">◐</button>
-      <span id="status-pill" class="pill">connecting…</span>
-    </div>
+    <div class="brand-rule" aria-hidden="true"></div>
   </header>
 
-  <main>
-    <!-- Overview -->
-    <section id="tab-overview" class="tab active">
-      <div class="card">
-        <h2>How the pipeline works</h2>
-        <ol class="flow" id="flow"></ol>
+  <main id="main">
+    <!-- ======================= Overview ======================= -->
+    <section id="tab-overview" class="tab active" role="tabpanel" aria-labelledby="tab-btn-overview">
+      <div class="hero">
+        <p class="eyebrow">Imperial BioHack × Anthropic · Novogaia track</p>
+        <h1 class="hero-title">A pile of spectrum pictures in. <br><span class="grad">Five protein binders out.</span></h1>
+        <p class="lede">Our collaborator sent mass spectra back as images. This pipeline reads them back into data, names each molecule, and docks the candidates into five protein pockets. Everything runs offline on this machine, so you can watch any stage work on any image.</p>
+        <div class="hero-actions">
+          <button class="btn primary" type="button" data-demo>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l8 5-8 5z" class="fill"/></svg>
+            Watch it run on an example
+          </button>
+          <button class="btn ghost" type="button" data-tab-link="explorer">Browse every image</button>
+        </div>
       </div>
-      <div class="tiles" id="tiles"></div>
+
+      <ol class="funnel" id="funnel" aria-label="What the pipeline produced"></ol>
+
+      <ul class="trust" aria-label="How this was built">
+        <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14l8-8"/></svg>Runs offline: no lookups, no web, no LLM</li>
+        <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14l8-8"/></svg>Own axis, stick and label reader</li>
+        <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14l8-8"/></svg>Reproducible from <code>uv.lock</code></li>
+        <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14l8-8"/></svg>Data never leaves the machine</li>
+      </ul>
+
+      <h2 class="section-title">How it works</h2>
+      <div class="phases" id="phases"></div>
+
       <div class="grid2">
-        <div class="card">
-          <h2>Header fields read off the images</h2>
-          <p class="hint">Number of spectra whose MGF block carries each field. Only fields printed on the picture are written.</p>
+        <section class="card">
+          <h2>Header fields read off the figures</h2>
+          <p class="hint">Spectra whose MGF block carries each field. Only fields actually printed on a figure are written.</p>
           <div id="field-chart"></div>
-        </div>
-        <div class="card">
-          <h2>Backend status</h2>
+        </section>
+        <section class="card" id="system-card">
+          <h2>System status</h2>
+          <p class="hint">What this machine can run live. Anything missing falls back to the files already in <code>submission_files/</code>.</p>
           <div id="deps"></div>
-        </div>
+        </section>
       </div>
     </section>
 
-    <!-- Explorer -->
-    <section id="tab-explorer" class="tab">
+    <!-- ======================= Explorer ======================= -->
+    <section id="tab-explorer" class="tab" role="tabpanel" aria-labelledby="tab-btn-explorer">
       <div class="explorer">
-        <aside class="sidebar card">
-          <input id="filter" type="search" placeholder="Filter by ID, e.g. 0578" aria-label="Filter images">
-          <div class="count" id="image-count"></div>
-          <ul id="image-list" class="image-list"></ul>
+        <aside class="sidebar card" aria-label="Images">
+          <div class="search">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 4 4"/></svg>
+            <input id="filter" type="search" placeholder="Filter, e.g. 0578" aria-label="Filter images" autocomplete="off">
+          </div>
+          <div class="count" id="image-count" aria-live="polite"></div>
+          <div id="image-list" class="image-list" role="listbox" aria-label="Images" tabindex="-1"></div>
+          <p class="kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> to step through images</p>
         </aside>
-        <div class="stages" id="stages">
-          <div class="card empty">Pick an image on the left to run the extractor on it and follow each stage.</div>
+
+        <div class="stages-col">
+          <nav class="stage-nav" id="stage-nav" aria-label="Pipeline stages" hidden>
+            <span class="stage-nav-title" id="stage-nav-title"></span>
+            <a href="#stage-1" data-stage="1"><b>1</b>Image</a>
+            <a href="#stage-2" data-stage="2"><b>2</b>Calibrate</a>
+            <a href="#stage-3" data-stage="3"><b>3</b>Peaks</a>
+            <a href="#stage-4" data-stage="4"><b>4</b>Identify</a>
+          </nav>
+          <div class="stages" id="stages" aria-live="polite"></div>
         </div>
       </div>
     </section>
 
-    <!-- Binders -->
-    <section id="tab-binders" class="tab">
-      <div class="card">
-        <h2>Binders matched to proteins</h2>
-        <p class="hint">From <code>targets.csv</code>: up to three ranked spectrum IDs per protein, with the structure each one was identified as and the docking pocket from <code>pockets.csv</code>.</p>
+    <!-- ======================= Binders ======================= -->
+    <section id="tab-binders" class="tab" role="tabpanel" aria-labelledby="tab-btn-binders">
+      <div class="section-head">
+        <p class="eyebrow">Stage 3 · binders</p>
+        <h1 class="page-title">Which spectrum binds each protein?</h1>
+        <p class="lede">Each identified molecule was docked into all five pockets. These are the top three guesses per protein, from <code>targets.csv</code>. The rank-1 pose is written as <code>poses/target_&lt;n&gt;.sdf</code> in the protein's own coordinate frame.</p>
       </div>
       <div id="binder-cards" class="binder-grid"></div>
     </section>
   </main>
+
+  <footer class="footer">
+    <span>NovoGuys · Imperial BioHack 2026</span>
+    <span>Served locally from <code>data/</code> and <code>submission_files/</code>. Nothing on this page is fetched from the internet.</span>
+  </footer>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
   <script src="/static/app.js"></script>

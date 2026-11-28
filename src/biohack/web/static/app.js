@@ -1,22 +1,41 @@
 "use strict";
 
-// ------------------------------------------------------------ state & utils
-
-const state = {
-  source: localStorage.getItem("source") || "data",
-  tab: "overview",
-  images: [],
-  image: null,      // selected image name
-  trace: null,      // /api/trace result for it
-  spectrumId: null, // selected spectrum within it
-  hitIndex: 0,      // selected library hit for the mirror plot
-  identifyTimer: null,
+// Storage can be blocked (privacy modes, embedded frames); never let that stop the page.
+const store = {
+  get(key) { try { return localStorage.getItem(key); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, value); } catch { /* not persisted */ } },
 };
 
+// =====================================================================
+// State and small utilities
+// =====================================================================
+
+const state = {
+  source: store.get("source") || "data",
+  tab: "overview",
+  images: [],
+  image: null,        // selected image name
+  trace: null,        // /api/trace result for it
+  spectrumId: null,   // selected spectrum within it
+  identify: null,     // /api/identify result
+  hitIndex: 0,        // selected library hit for the mirror plot
+  status: null,
+  identifyTimer: null,
+  statusTimer: null,
+  loadTimer: null,
+  selectTimer: null,
+  spy: null,
+};
+
+const DEMO = { source: "example", image: "0004.png" }; // invented data, safe on screen
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = (x, d = 4) => (x === null || x === undefined || Number.isNaN(x) ? "–" : Number(x).toFixed(d));
+const fmt = (x, d = 4) => (x === null || x === undefined || Number.isNaN(+x) ? "–" : Number(x).toFixed(d));
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "–");
+const num = (n) => Number(n).toLocaleString();
 
 async function api(path, params = {}) {
   const query = new URLSearchParams({ source: state.source, ...params });
@@ -26,7 +45,26 @@ async function api(path, params = {}) {
   return body;
 }
 
-// ------------------------------------------------------------ tooltip
+function countUp(el, target, suffix = "") {
+  if (!el) return;
+  if (reducedMotion || !Number.isFinite(target)) { el.innerHTML = num(target) + suffix; return; }
+  const start = performance.now(), dur = 750;
+  let done = false;
+  const finish = () => { done = true; el.innerHTML = num(target) + suffix; };
+  const tick = (now) => {
+    if (done) return;
+    const t = Math.min(1, (now - start) / dur);
+    if (t >= 1) return finish();
+    el.innerHTML = num(Math.round(target * (1 - (1 - t) ** 3))) + suffix;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  setTimeout(finish, dur + 120); // final value even if frames are throttled; stops the animation
+}
+
+// =====================================================================
+// Tooltip
+// =====================================================================
 
 const tooltip = $("#tooltip");
 document.addEventListener("mousemove", (event) => {
@@ -34,16 +72,18 @@ document.addEventListener("mousemove", (event) => {
   if (!target) { tooltip.hidden = true; return; }
   tooltip.innerHTML = target.getAttribute("data-tip");
   tooltip.hidden = false;
-  const pad = 14;
-  const { innerWidth: w } = window;
-  const box = tooltip.getBoundingClientRect();
-  let x = event.clientX + pad;
-  if (x + box.width > w - 8) x = event.clientX - box.width - pad;
+  const pad = 14, box = tooltip.getBoundingClientRect();
+  let x = event.clientX + pad, y = event.clientY + pad;
+  if (x + box.width > innerWidth - 8) x = event.clientX - box.width - pad;
+  if (y + box.height > innerHeight - 8) y = event.clientY - box.height - pad;
   tooltip.style.left = `${x}px`;
-  tooltip.style.top = `${event.clientY + pad}px`;
+  tooltip.style.top = `${y}px`;
 });
+addEventListener("scroll", () => (tooltip.hidden = true), { passive: true });
 
-// ------------------------------------------------------------ charts
+// =====================================================================
+// Charts (SVG, no library)
+// =====================================================================
 
 function niceTicks(min, max, count = 6) {
   const span = max - min || 1;
@@ -55,14 +95,11 @@ function niceTicks(min, max, count = 6) {
   return ticks;
 }
 
-/**
- * Stick spectrum. `series` is [{peaks:[[mz,i]], cls, name, down}], drawn up
- * from the axis, or down from it when `down` is set (mirror plot).
- */
-function stickChart(series, { height = 220, labelTop = 5 } = {}) {
-  const W = 860, H = height, m = { l: 44, r: 14, t: 18, b: 30 };
+/** Stick spectrum; a series with `down` is drawn below the axis (mirror plot). */
+function stickChart(series, { height = 230, labelTop = 5 } = {}) {
+  const W = 880, H = height, m = { l: 46, r: 16, t: 20, b: 32 };
   const all = series.flatMap((s) => s.peaks.map((p) => p[0]));
-  if (!all.length) return `<div class="hint">No peaks.</div>`;
+  if (!all.length) return `<p class="hint">No peaks.</p>`;
   let lo = Math.min(...all), hi = Math.max(...all);
   const padX = Math.max(5, (hi - lo) * 0.04);
   lo = Math.max(0, lo - padX); hi += padX;
@@ -70,19 +107,16 @@ function stickChart(series, { height = 220, labelTop = 5 } = {}) {
   const x = (v) => m.l + ((v - lo) / (hi - lo)) * (W - m.l - m.r);
   const zero = mirror ? m.t + (H - m.t - m.b) / 2 : H - m.b;
   const half = mirror ? (H - m.t - m.b) / 2 : H - m.t - m.b;
+  const name = series.map((s) => s.name).join(" vs ");
 
-  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
-  // recessive grid
-  const ys = mirror ? [-1, -0.5, 0.5, 1] : [0.25, 0.5, 0.75, 1];
-  for (const g of ys) {
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Stick spectrum: ${esc(name)}">`;
+  for (const g of mirror ? [-1, -0.5, 0.5, 1] : [0.25, 0.5, 0.75, 1]) {
     const y = zero - g * half;
     svg += `<line class="gridline" x1="${m.l}" x2="${W - m.r}" y1="${y}" y2="${y}"/>`;
-    svg += `<text x="${m.l - 6}" y="${y + 4}" text-anchor="end">${Math.abs(g * 100)}%</text>`;
+    svg += `<text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${Math.abs(g * 100)}%</text>`;
   }
-  for (const t of niceTicks(lo, hi)) {
-    svg += `<text x="${x(t)}" y="${H - m.b + 16}" text-anchor="middle">${t}</text>`;
-  }
-  svg += `<text x="${W - m.r}" y="${H - 4}" text-anchor="end">m/z</text>`;
+  for (const t of niceTicks(lo, hi)) svg += `<text x="${x(t)}" y="${H - m.b + 18}" text-anchor="middle">${t}</text>`;
+  svg += `<text x="${W - m.r}" y="${H - 3}" text-anchor="end">m/z</text>`;
 
   for (const s of series) {
     const max = Math.max(...s.peaks.map((p) => p[1]), 1e-9);
@@ -96,8 +130,8 @@ function stickChart(series, { height = 220, labelTop = 5 } = {}) {
       svg += `<line class="${s.cls}" x1="${x(mz)}" x2="${x(mz)}" y1="${zero}" y2="${y}"/>`;
     }
     for (const [mz, inten] of top) {
-      const y = zero - sign * ((inten / max) * half + 5);
-      svg += `<text class="lbl" x="${x(mz)}" y="${s.down ? y + 9 : y}" text-anchor="middle">${mz.toFixed(2)}</text>`;
+      const y = zero - sign * ((inten / max) * half + 6);
+      svg += `<text class="lbl" x="${x(mz)}" y="${s.down ? y + 10 : y}" text-anchor="middle">${mz.toFixed(2)}</text>`;
     }
   }
   svg += `<line class="axisline" x1="${m.l}" x2="${W - m.r}" y1="${zero}" y2="${zero}"/>`;
@@ -106,41 +140,47 @@ function stickChart(series, { height = 220, labelTop = 5 } = {}) {
 
 function legend(items) {
   return `<div class="legend">${items
-    .map(([name, color]) => `<span><i class="swatch" style="background:var(${color})"></i>${esc(name)}</span>`)
+    .map(([label, color]) => `<span><i class="swatch" style="background:var(${color})"></i>${esc(label)}</span>`)
     .join("")}</div>`;
 }
 
 function barChart(rows, total) {
-  if (!rows.length) return `<div class="hint">No header fields were read.</div>`;
-  const W = 520, rowH = 26, labelW = 150, H = rows.length * rowH + 6;
+  if (!rows.length) return `<p class="hint">No header fields were read.</p>`;
+  const W = 560, rowH = 30, labelW = 150, H = rows.length * rowH + 4;
   const max = Math.max(...rows.map((r) => r.count));
-  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Header fields read, by count">`;
   rows.forEach((r, i) => {
-    const y = i * rowH + 4;
-    const w = Math.max(2, ((W - labelW - 70) * r.count) / max);
-    const tip = `<b>${esc(r.field)}</b><br>${r.count} of ${total} spectra (${pct(r.count, total)})`;
-    svg += `<text x="${labelW - 8}" y="${y + 15}" text-anchor="end">${esc(r.field)}</text>`;
-    svg += `<rect class="bar" x="${labelW}" y="${y + 4}" width="${w}" height="14" rx="4" data-tip="${esc(tip)}"/>`;
-    svg += `<text class="lbl" x="${labelW + w + 6}" y="${y + 15}">${r.count}</text>`;
+    const y = i * rowH + 2;
+    const w = Math.max(3, ((W - labelW - 90) * r.count) / max);
+    const tip = `<b>${esc(r.field)}</b><br>${num(r.count)} of ${num(total)} spectra (${pct(r.count, total)})`;
+    svg += `<text x="${labelW - 10}" y="${y + 18}" text-anchor="end">${esc(r.field)}</text>`;
+    svg += `<rect class="bar" x="${labelW}" y="${y + 7}" width="${w}" height="15" rx="4" data-tip="${esc(tip)}"/>`;
+    svg += `<text class="lbl" x="${labelW + w + 8}" y="${y + 18}">${num(r.count)} · ${pct(r.count, total)}</text>`;
   });
   return svg + `</svg>`;
 }
 
-// ------------------------------------------------------------ status
+// =====================================================================
+// System status
+// =====================================================================
 
 async function refreshStatus() {
   const pill = $("#status-pill");
+  clearTimeout(state.statusTimer);
   try {
     const s = await (await fetch("/api/status")).json();
-    const ref = s.reference;
-    pill.className = "pill " + (ref.state === "ready" ? "ok" : ref.state === "loading" ? "busy" : "err");
-    pill.textContent = ref.state === "ready" ? "library ready" : ref.state === "loading" ? ref.message + "…" : `library ${ref.state}`;
+    state.status = s;
+    const ref = s.reference, deps = s.dependencies;
+    const live = deps.cv2 && deps["tesseract binary"];
+    if (ref.state === "ready" && live) { pill.className = "pill ok"; pill.textContent = "Live · every stage"; }
+    else if (ref.state === "loading") { pill.className = "pill busy"; pill.textContent = "Loading library…"; }
+    else { pill.className = "pill err"; pill.textContent = live ? "Live extraction · saved answers" : "Saved results mode"; }
     pill.title = ref.message;
 
     const select = $("#source");
     if (!select.options.length) {
       for (const [key, info] of Object.entries(s.sources)) {
-        const opt = new Option(info.label + (info.available ? "" : " — missing"), key);
+        const opt = new Option(info.label + (info.available ? "" : " (missing)"), key);
         opt.disabled = !info.available;
         select.add(opt);
       }
@@ -148,83 +188,152 @@ async function refreshStatus() {
       select.value = state.source;
     }
 
+    const rows = Object.entries(deps)
+      .map(([k, ok]) => `<span>${esc(k)}</span><span class="${ok ? "yes" : "no"}">${ok ? "available" : "missing"}</span>`)
+      .join("");
     $("#deps").innerHTML =
-      `<div class="deps">` +
-      Object.entries(s.dependencies)
-        .map(([k, ok]) => `<span>${esc(k)}</span><span class="${ok ? "yes" : "no"}">${ok ? "✓ available" : "✗ missing"}</span>`)
-        .join("") +
-      `<span>reference library</span><span class="${ref.state === "ready" ? "yes" : "no"}">${esc(ref.state)}</span></div>` +
-      `<p class="hint" style="margin-top:10px">${esc(ref.message)}</p>` +
-      (s.dependencies["tesseract binary"] ? "" : `<div class="banner warn">Tesseract is not installed, so live extraction cannot run. The explorer will show the spectra already in <code>spectra.mgf</code> instead.</div>`);
+      `<div class="deps">${rows}<span>reference library</span><span class="${ref.state === "ready" ? "yes" : "no"}">${esc(ref.state)}</span></div>` +
+      `<p class="hint">${esc(ref.message)}</p>` +
+      (deps["tesseract binary"] ? "" : `<div class="banner warn"><div>Tesseract isn't installed, so live extraction can't run. The explorer shows the spectra already in <code>spectra.mgf</code>.</div></div>`);
 
     // Keep checking while not ready, so a restarted server shows up without a reload.
-    clearTimeout(state.statusTimer);
     if (ref.state !== "ready") state.statusTimer = setTimeout(refreshStatus, ref.state === "loading" ? 3000 : 30000);
     return s;
-  } catch (error) {
+  } catch {
     pill.className = "pill err";
-    pill.textContent = "backend offline";
-    clearTimeout(state.statusTimer);
+    pill.textContent = "Backend offline";
     state.statusTimer = setTimeout(refreshStatus, 10000);
   }
 }
 
-// ------------------------------------------------------------ overview
+// =====================================================================
+// Overview
+// =====================================================================
 
-const FLOW = [
-  ["Load & straighten", "Darkness map from the min colour channel; deskew scans by the x-axis slope.", "geometry.py"],
-  ["Find panels & axes", "Long horizontal lines with evenly spaced ticks are x-axes; stacked plots split into a, b, c.", "geometry.py"],
-  ["Calibrate m/z", "OCR tick numbers → robust line fit, then refine with printed peak labels.", "calibrate.py"],
-  ["Detect sticks", "Columns standing on the axis; fused blobs split where per-row ink drops.", "sticks.py"],
-  ["Read header", "OCR the remaining text: precursor, charge, adduct, energy, instrument.", "header.py"],
-  ["Write MGF", "One block per panel; only printed fields go in the header.", "spectra.mgf"],
-  ["Identify", "Cosine search of the library; else score candidate fragments.", "structures.csv"],
-  ["Match binders", "Dock identified molecules into the five pockets; keep top 3.", "targets.csv"],
+const PHASES = [
+  {
+    title: "Read the images", out: "→ spectra.mgf",
+    steps: [
+      ["Straighten", "darkness map from the minimum colour channel; scans deskewed by the x-axis slope"],
+      ["Find panels", "long lines with evenly spaced ticks are x-axes; stacked plots split into a, b, c"],
+      ["Calibrate m/z", "OCR the tick numbers, fit a robust line, then refine it with printed peak labels"],
+      ["Measure sticks", "columns standing on the axis; fused blobs split where the ink per row drops"],
+      ["Read the header", "precursor, charge, adduct, energy, instrument: only what is printed"],
+    ],
+  },
+  {
+    title: "Name the molecules", out: "→ structures.csv",
+    steps: [
+      ["Library search", "binned cosine shortlist over 156k reference spectra, then greedy peak matching"],
+      ["Analogues", "peaks shifted by the precursor difference find relatives, not just exact matches"],
+      ["Candidate fallback", "fragment 1,500 structures in silico and keep the one that explains most intensity"],
+      ["Printed formula", "when the figure shows one, it narrows both searches"],
+    ],
+  },
+  {
+    title: "Find the binders", out: "→ targets.csv · poses/",
+    steps: [
+      ["Prepare pockets", "parse the five receptors and build scoring grids around each binding box"],
+      ["Dock", "Vina-style scoring re-implemented in NumPy; every identified molecule into every pocket"],
+      ["Rank", "affinity plus selectivity across the five proteins; top three per target"],
+      ["Write poses", "rank-1 pose in the PDB's own coordinate frame"],
+    ],
+  },
 ];
 
 async function renderOverview() {
-  $("#flow").innerHTML = FLOW.map(([b, s, f]) => `<li><b>${b}</b><span>${s}</span><br><code>${f}</code></li>`).join("");
+  $("#phases").innerHTML = PHASES.map((p, i) => `
+    <article class="phase">
+      <div class="phase-head"><span class="phase-num">${i + 1}</span><h3>${p.title}</h3></div>
+      <p class="out">${p.out}</p>
+      <ol>${p.steps.map(([b, s]) => `<li><span><b>${b}.</b> ${s}</span></li>`).join("")}</ol>
+    </article>`).join("");
+
   try {
     const o = await api("/api/overview");
-    const tile = (label, value, note = "") =>
-      `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div><div class="note">${note}</div></div>`;
-    $("#tiles").innerHTML = [
-      tile("Images", o.images.toLocaleString(), `${o.jpeg} JPEG · ${o.stacked_images} stacked`),
-      tile("Spectra extracted", o.spectra.toLocaleString(), o.files["spectra.mgf"] ? "in spectra.mgf" : "spectra.mgf missing"),
-      tile("With peaks", pct(o.with_peaks, o.spectra), `median ${o.median_peaks} peaks each`),
-      tile("Molecules named", pct(o.structures_named, o.structures_rows), `${o.structures_named} of ${o.structures_rows} rows`),
-      tile("Targets covered", `${o.targets_covered} / 5`, `${o.target_guesses} guesses in targets.csv`),
-    ].join("");
+    const steps = [
+      { label: "Input", value: o.images, what: "spectrum pictures", note: `${num(o.jpeg)} JPEG · ${num(o.stacked_images)} with stacked panels`, go: ["explorer", "Open the explorer"] },
+      { label: "Stage 1", value: o.spectra, what: "spectra read", note: `${pct(o.with_peaks, o.spectra)} with peaks · median ${o.median_peaks} each`, go: ["explorer", "See one being read"] },
+      { label: "Stage 2", value: o.structures_named, what: "molecules named", note: `of ${num(o.structures_rows)} spectra (${pct(o.structures_named, o.structures_rows)})`, go: ["explorer", "See how one is named"] },
+      { label: "Stage 3", value: o.targets_covered, suffix: "<small>/ 5</small>", what: "proteins matched", note: `${o.target_guesses} ranked guesses in targets.csv`, go: ["binders", "See the binders"], final: true },
+    ];
+    $("#funnel").innerHTML = steps.map((s, i) => `
+      <li class="${s.final ? "final" : ""}">
+        <span class="step-label">${s.label}</span>
+        <span class="big" data-count="${i}">0</span>
+        <span class="what">${s.what}</span>
+        <span class="note">${esc(s.note)}</span>
+        <button class="go" type="button" data-tab-link="${s.go[0]}">${s.go[1]} →</button>
+      </li>`).join("");
+    steps.forEach((s, i) => countUp($(`[data-count="${i}"]`), s.value, s.suffix || ""));
     $("#field-chart").innerHTML = barChart(o.fields, o.spectra);
   } catch (error) {
-    $("#tiles").innerHTML = `<div class="banner err">${esc(error.message)}</div>`;
+    $("#funnel").innerHTML = `<li class="banner err">${esc(error.message)}</li>`;
   }
 }
 
-// ------------------------------------------------------------ explorer
+// =====================================================================
+// Explorer: image list
+// =====================================================================
 
 async function loadImages() {
   try {
-    const { images } = await api("/api/images");
-    state.images = images;
-  } catch (error) {
+    state.images = (await api("/api/images")).images;
+  } catch {
     state.images = [];
   }
   renderImageList();
+  if (!state.image) renderEmptyExplorer();
+}
+
+function visibleImages() {
+  const filter = $("#filter").value.trim().toLowerCase();
+  return state.images.filter((im) => im.name.toLowerCase().includes(filter));
 }
 
 function renderImageList() {
-  const filter = $("#filter").value.trim().toLowerCase();
-  const shown = state.images.filter((im) => im.name.toLowerCase().includes(filter));
-  $("#image-count").textContent = `${shown.length} of ${state.images.length} images`;
+  const shown = visibleImages();
+  $("#image-count").textContent = `${num(shown.length)} of ${num(state.images.length)} images`;
   $("#image-list").innerHTML = shown
     .slice(0, 2000)
     .map((im) => {
-      const tag = im.ids.length > 1 ? `${im.ids.length} panels` : im.ids.length ? "" : "no MGF";
-      return `<li data-name="${esc(im.name)}" class="${im.name === state.image ? "active" : ""}">${esc(im.name)}<span class="tag">${tag}</span></li>`;
+      const tag = im.ids.length > 1 ? `<span class="tag">${im.ids.length} panels</span>` : im.ids.length ? "" : `<span class="tag">no MGF</span>`;
+      const sel = im.name === state.image;
+      return `<button type="button" role="option" aria-selected="${sel}" data-name="${esc(im.name)}" tabindex="${sel ? 0 : -1}">${esc(im.name)}${tag}</button>`;
     })
     .join("");
+  $(`#image-list [aria-selected="true"]`)?.scrollIntoView({ block: "nearest" });
 }
+
+function renderEmptyExplorer() {
+  $("#stage-nav").hidden = true;
+  $("#stages").innerHTML = `
+    <div class="card empty-state">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 52h48M16 52V36M26 52V14M36 52V28M46 52V40"/><circle cx="26" cy="12" r="3"/></svg>
+      <h2>Pick an image to watch the pipeline read it</h2>
+      <p>The extractor runs live on your choice. You'll see the axes, sticks and labels it found, the m/z calibration, the spectrum it wrote, and how the molecule was named.</p>
+      <button class="btn primary" type="button" data-demo>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5l8 5-8 5z" class="fill"/></svg>Run the example
+      </button>
+    </div>`;
+}
+
+function stepImage(delta) {
+  const shown = visibleImages();
+  if (!shown.length) return;
+  const i = shown.findIndex((im) => im.name === state.image);
+  const next = shown[Math.max(0, Math.min(shown.length - 1, (i < 0 ? -1 : i) + delta))];
+  if (!next || next.name === state.image) return;
+  state.image = next.name;
+  renderImageList();
+  // Debounce: holding an arrow key should not start an OCR run per image.
+  clearTimeout(state.selectTimer);
+  state.selectTimer = setTimeout(() => selectImage(next.name), 280);
+}
+
+// =====================================================================
+// Explorer: stages
+// =====================================================================
 
 async function selectImage(name) {
   state.image = name;
@@ -232,7 +341,7 @@ async function selectImage(name) {
   state.spectrumId = null;
   renderImageList();
   history.replaceState(null, "", `#${state.source}/${encodeURIComponent(name)}`);
-  $("#stages").innerHTML = `<div class="card empty">Running the extractor on <code>${esc(name)}</code>…</div>`;
+  showLoading(name);
   try {
     const trace = await api("/api/trace", { name });
     if (state.image !== name) return;
@@ -241,8 +350,33 @@ async function selectImage(name) {
     state.spectrumId = ids[0] || null;
     renderStages();
   } catch (error) {
-    $("#stages").innerHTML = `<div class="card banner err">${esc(error.message)}</div>`;
+    if (state.image === name) $("#stages").innerHTML = `<div class="card"><div class="banner err"><div>${esc(error.message)}</div></div></div>`;
+  } finally {
+    if (state.image === name) clearInterval(state.loadTimer);
   }
+}
+
+function showLoading(name) {
+  clearInterval(state.loadTimer);
+  state.spy?.disconnect();
+  $("#stage-nav").hidden = false;
+  $("#stage-nav-title").textContent = name;
+  $$("#stage-nav a").forEach((a) => a.classList.remove("active"));
+  const started = performance.now();
+  $("#stages").innerHTML = `
+    <div class="card loading-card">
+      <div class="loading-head"><span class="spinner" aria-hidden="true"></span>
+        <div><b>Running the extractor on <code>${esc(name)}</code></b>
+        <div class="hint" style="margin:0">OCR takes several seconds on a first run; results are cached afterwards. <span id="elapsed">0.0 s</span></div></div>
+      </div>
+      <div class="loading-steps"><span>find panels &amp; axes</span><span>read tick numbers</span><span>measure sticks</span><span>read labels &amp; header</span><span>write MGF</span></div>
+      <div class="skeleton" style="height:320px"></div>
+    </div>
+    <div class="card"><div class="skeleton" style="height:22px;width:40%;margin-bottom:14px"></div><div class="skeleton" style="height:140px"></div></div>`;
+  state.loadTimer = setInterval(() => {
+    const el = $("#elapsed");
+    if (el) el.textContent = `${((performance.now() - started) / 1000).toFixed(1)} s`;
+  }, 100);
 }
 
 function stageHead(n, title, meta = "") {
@@ -251,49 +385,45 @@ function stageHead(n, title, meta = "") {
 
 function renderStages() {
   const t = state.trace;
+  $("#stage-nav-title").textContent = t.name;
   let html = "";
 
   if (!t.live) {
-    html += `<div class="card banner warn"><b>Live extraction unavailable</b> — showing what the pipeline already wrote to <code>spectra.mgf</code>.
-      <pre>${esc(t.error)}</pre></div>`;
+    html += `<div class="banner warn"><div><b>Showing saved results.</b> Live extraction couldn't run on this machine, so these stages show what the pipeline already wrote to <code>spectra.mgf</code>.<pre>${esc(t.error)}</pre></div></div>`;
   }
 
-  // Stage 1: image + overlay
-  html += `<div class="card">${stageHead(1, "Image, panels and sticks", t.live ? `${t.panels.length} panel(s) · ${t.seconds}s` : "")}`;
+  // Stage 1: image and overlay
+  html += `<section class="card stage" id="stage-1">${stageHead(1, "Image, panels and sticks", t.live ? `${t.panels.length} panel${t.panels.length === 1 ? "" : "s"} · ${t.seconds}s` : "")}
+    <p class="stage-sub">${t.live ? "Everything the extractor found, drawn over the figure. Hover any mark for its values." : "The figure as received."}</p>
+    <div class="image-stage">`;
   if (t.live) {
-    html += `<div class="toggles">
-      <label><input type="checkbox" data-layer="panels" checked><i class="swatch" style="background:var(--series-3)"></i>panels & axis</label>
-      <label><input type="checkbox" data-layer="ticks" checked><i class="swatch" style="background:var(--text-secondary)"></i>ticks read</label>
-      <label><input type="checkbox" data-layer="sticks" checked><i class="swatch" style="background:var(--series-1)"></i>sticks found</label>
-      <label><input type="checkbox" data-layer="labels" checked><i class="swatch" style="background:var(--series-2)"></i>labels matched</label>
+    html += `<div class="toggles" role="group" aria-label="Overlay layers">
+      ${[["panels", "--series-3", "Panels & axis"], ["ticks", "--text-secondary", "Ticks read"], ["sticks", "--series-1", "Sticks found"], ["labels", "--series-2", "Labels matched"]]
+        .map(([k, c, l]) => `<label class="toggle"><input type="checkbox" data-layer="${k}" checked><i class="swatch" style="background:var(${c})"></i>${esc(l)}</label>`).join("")}
     </div>`;
   }
-  html += `<div class="image-wrap"><img src="/api/image?${new URLSearchParams({ source: state.source, name: t.name })}" alt="${esc(t.name)}">${t.live ? overlaySvg(t) : ""}</div>`;
-  if (t.live) html += `<p class="hint">Overlay is drawn in the straightened frame the extractor works in. Hover a mark for its values.</p>`;
-  html += `</div>`;
+  html += `<div class="image-wrap"><img src="/api/image?${new URLSearchParams({ source: state.source, name: t.name })}" alt="Spectrum figure ${esc(t.name)}">${t.live ? overlaySvg(t) : ""}</div>`;
+  html += `</div></section>`;
 
-  // Stage 2: calibration
   if (t.live) html += calibrationCard(t);
-
-  // Stage 3: peaks and header, per spectrum
   html += peaksCard(t);
-
-  // Stage 4: identification (filled asynchronously)
-  html += `<div class="card" id="identify-card">${stageHead(4, "Identification", "")}<div id="identify-body" class="hint">Loading…</div></div>`;
+  html += `<section class="card stage" id="stage-4">${stageHead(4, "Identification", "")}
+    <p class="stage-sub">Library search first; candidate structures if nothing in the library convinces.</p>
+    <div id="identify-body"><div class="skeleton" style="height:180px"></div></div></section>`;
 
   $("#stages").innerHTML = html;
+  setupScrollSpy();
   loadIdentification();
 }
 
 function overlaySvg(t) {
   const [W, H] = t.image_size;
-  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
   const ns = `vector-effect="non-scaling-stroke"`;
   const dot = Math.max(5, W / 140); // markers stay visible when a big image is shown small
-  svg += `<g data-layer="panels">`;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><g data-layer="panels">`;
   t.panels.forEach((p, i) => {
     const b = p.box;
-    const tip = `<b>Panel ${p.spectrum_id ?? i}</b><br>rows ${b.top}–${b.baseline_bottom}, cols ${b.left}–${b.right}<br>${b.boxed ? "framed" : "open"} axes`;
+    const tip = `<b>Panel ${esc(p.spectrum_id ?? i)}</b><br>rows ${b.top}–${b.baseline_bottom}, columns ${b.left}–${b.right}<br>${b.boxed ? "framed" : "open"} axes`;
     svg += `<rect x="${b.left}" y="${b.top}" width="${b.right - b.left}" height="${b.baseline_top - b.top}" fill="var(--series-3)" fill-opacity="0.05" stroke="var(--series-3)" stroke-width="2" ${ns} data-tip="${esc(tip)}"/>`;
     svg += `<line x1="${b.left}" x2="${b.right}" y1="${p.baseline}" y2="${p.baseline}" stroke="var(--series-3)" stroke-width="2" ${ns}/>`;
   });
@@ -303,8 +433,8 @@ function overlaySvg(t) {
     const read = new Map(t.tick_readings.map((r) => [r.x, r.value]));
     for (const x of t.ticks) {
       const value = read.get(x);
-      const tip = value !== undefined ? `tick at column ${fmt(x, 1)}<br>OCR read <b>${value}</b>` : `tick at column ${fmt(x, 1)}<br>number not read`;
-      svg += `<circle cx="${x}" cy="${last.baseline_bottom + dot}" r="${dot}" fill="${value !== undefined ? "var(--text-secondary)" : "none"}" stroke="var(--text-secondary)" stroke-width="1.5" ${ns} data-tip="${esc(tip)}"/>`;
+      const tip = value !== undefined ? `Tick at column ${fmt(x, 1)}<br>OCR read <b>${value}</b>` : `Tick at column ${fmt(x, 1)}<br>number not read`;
+      svg += `<circle cx="${x}" cy="${last.baseline_bottom + dot}" r="${dot}" fill="${value !== undefined ? "#6b7280" : "none"}" stroke="#6b7280" stroke-width="1.5" ${ns} data-tip="${esc(tip)}"/>`;
     }
   }
   svg += `</g><g data-layer="sticks">`;
@@ -312,16 +442,16 @@ function overlaySvg(t) {
   for (const p of t.panels) {
     for (const s of p.sticks) {
       const mz = cal ? cal.slope * s.x + cal.intercept : null;
-      const tip = `<b>stick</b> in ${esc(p.spectrum_id)}<br>column ${fmt(s.x, 2)}<br>height ${fmt(s.height, 1)} px${mz !== null ? `<br>≈ m/z ${fmt(mz)}` : ""}`;
-      svg += `<line x1="${s.x}" x2="${s.x}" y1="${p.baseline}" y2="${s.top_row}" stroke="var(--series-1)" stroke-width="2.5" stroke-opacity="0.85" ${ns}/>`;
-      svg += `<line x1="${s.x}" x2="${s.x}" y1="${p.baseline}" y2="${s.top_row}" stroke="transparent" stroke-width="10" ${ns} data-tip="${esc(tip)}"/>`;
+      const tip = `<b>Stick</b> in ${esc(p.spectrum_id)}<br>column ${fmt(s.x, 2)} · height ${fmt(s.height, 1)} px${mz !== null ? `<br>≈ m/z ${fmt(mz)}` : ""}`;
+      svg += `<line x1="${s.x}" x2="${s.x}" y1="${p.baseline}" y2="${s.top_row}" stroke="var(--series-1)" stroke-width="2.5" stroke-opacity="0.9" ${ns}/>`;
+      svg += `<line x1="${s.x}" x2="${s.x}" y1="${p.baseline}" y2="${s.top_row}" stroke="transparent" stroke-width="12" ${ns} data-tip="${esc(tip)}"/>`;
     }
   }
   svg += `</g><g data-layer="labels">`;
   for (const p of t.panels) {
     for (const l of p.labels) {
       if (l.stick_x === undefined) continue;
-      const tip = `<b>label ${l.value}</b>${l.adduct ? ` ${esc(l.adduct)}` : ""}<br>stick column ${fmt(l.stick_x, 2)}<br>residual ${fmt(l.residual_da, 4)} Da`;
+      const tip = `<b>Label ${l.value}</b>${l.adduct ? ` ${esc(l.adduct)}` : ""}<br>on stick at column ${fmt(l.stick_x, 2)}<br>residual ${fmt(l.residual_da, 4)} Da`;
       svg += `<circle cx="${l.stick_x}" cy="${l.stick_top}" r="${dot * 1.1}" fill="var(--series-2)" stroke="#fff" stroke-width="2" ${ns} data-tip="${esc(tip)}"/>`;
     }
   }
@@ -329,40 +459,37 @@ function overlaySvg(t) {
 }
 
 function calibrationCard(t) {
-  const eq = (c) => (c ? `m/z = ${fmt(c.slope, 6)} × column ${c.intercept >= 0 ? "+" : "−"} ${fmt(Math.abs(c.intercept), 3)}` : "–");
+  const eq = (c) => (c ? `m/z = ${fmt(c.slope, 6)} × col ${c.intercept >= 0 ? "+" : "−"} ${fmt(Math.abs(c.intercept), 3)}` : "–");
   const labels = t.panels.flatMap((p) => p.labels.map((l) => ({ ...l, panel: p.spectrum_id })));
   const matched = labels.filter((l) => l.residual_da !== undefined);
   const rms = matched.length ? Math.sqrt(matched.reduce((a, l) => a + l.residual_da ** 2, 0) / matched.length) : null;
-  let html = `<div class="card">${stageHead(2, "Axis calibration", `from ${esc(t.calibration_source ?? "nothing")}`)}`;
-  if (!t.calibration) {
-    html += `<div class="banner err">No calibration could be fitted, so no peaks were written for this image.</div>`;
-  }
-  html += `<div class="grid2"><div>
-      <dl class="kv">
-        <dt>Rough (ticks)</dt><dd>${eq(t.rough_calibration)}</dd>
-        <dt>Refined (labels)</dt><dd>${eq(t.calibration)}</dd>
-        <dt>Pixel width</dt><dd>${t.calibration ? fmt(t.calibration.slope, 4) + " Da / px" : "–"}</dd>
-        <dt>Labels matched</dt><dd>${matched.length} of ${labels.length}${rms !== null ? ` · RMS residual ${fmt(rms, 4)} Da` : ""}</dd>
-        <dt>Text height</dt><dd>${t.text_height ?? "–"} px</dd>
-      </dl>
-      <h3>Tick numbers read (${t.tick_readings.length} of ${t.ticks.length} ticks)</h3>
-      <div class="scroll"><table><tr><th class="num">column</th><th class="num">value</th><th class="num">fit error (px)</th></tr>
-      ${t.tick_readings
-        .map((r) => {
+  return `<section class="card stage" id="stage-2">${stageHead(2, "Axis calibration", `from ${esc(t.calibration_source ?? "nothing")}`)}
+    <p class="stage-sub">Tick numbers give a rough pixel-to-m/z line; printed peak labels, read to 3–5 decimals, sharpen it.</p>
+    ${t.calibration ? "" : `<div class="banner err"><div>No calibration could be fitted, so no peaks were written for this image.</div></div>`}
+    <div class="stat-row">
+      <div class="stat"><div class="k">Ticks read</div><div class="v">${t.tick_readings.length} / ${t.ticks.length}</div></div>
+      <div class="stat"><div class="k">Labels on sticks</div><div class="v">${matched.length} / ${labels.length}</div></div>
+      <div class="stat"><div class="k">RMS label residual</div><div class="v">${rms !== null ? fmt(rms, 3) + " Da" : "–"}</div></div>
+      <div class="stat"><div class="k">Pixel width</div><div class="v">${t.calibration ? fmt(t.calibration.slope, 3) + " Da" : "–"}</div></div>
+    </div>
+    <dl class="kv" style="margin-bottom:14px">
+      <dt>Rough, from ticks</dt><dd>${eq(t.rough_calibration)}</dd>
+      <dt>Refined, from labels</dt><dd>${eq(t.calibration)}</dd>
+    </dl>
+    <div class="grid2">
+      <div><h3 style="margin-top:0">Tick numbers</h3>
+        <div class="scroll"><table><thead><tr><th class="num">column</th><th class="num">read</th><th class="num">fit error px</th></tr></thead><tbody>
+        ${t.tick_readings.map((r) => {
           const c = t.rough_calibration;
           const err = c ? (c.slope * r.x + c.intercept - r.value) / c.slope : null;
           return `<tr><td class="num">${fmt(r.x, 1)}</td><td class="num">${r.value}</td><td class="num">${fmt(err, 2)}</td></tr>`;
-        })
-        .join("")}</table></div>
-    </div><div>
-      <h3 style="margin-top:0">Peak labels OCR'd</h3>
-      <div class="scroll"><table><tr><th>panel</th><th class="num">label</th><th>adduct</th><th class="num">residual (Da)</th></tr>
-      ${labels
-        .map((l) => `<tr><td>${esc(l.panel)}</td><td class="num">${l.value}</td><td>${esc(l.adduct ?? "")}</td><td class="num">${l.residual_da === undefined ? "no stick" : fmt(l.residual_da, 4)}</td></tr>`)
-        .join("") || `<tr><td colspan="4" class="hint">No labels printed or read.</td></tr>`}
-      </table></div>
-    </div></div></div>`;
-  return html;
+        }).join("") || `<tr><td colspan="3" class="hint">No tick numbers read.</td></tr>`}
+        </tbody></table></div></div>
+      <div><h3 style="margin-top:0">Peak labels</h3>
+        <div class="scroll"><table><thead><tr><th>panel</th><th class="num">label</th><th>adduct</th><th class="num">residual Da</th></tr></thead><tbody>
+        ${labels.map((l) => `<tr><td>${esc(l.panel)}</td><td class="num">${l.value}</td><td>${esc(l.adduct ?? "")}</td><td class="num">${l.residual_da === undefined ? "no stick" : fmt(l.residual_da, 4)}</td></tr>`).join("") || `<tr><td colspan="4" class="hint">No labels printed or read.</td></tr>`}
+        </tbody></table></div></div>
+    </div></section>`;
 }
 
 function currentSpectra(t) {
@@ -372,43 +499,59 @@ function currentSpectra(t) {
 
 function spectrumTabs(spectra) {
   if (spectra.length < 2) return "";
-  return `<div class="seg">${spectra
-    .map((s) => `<button data-spectrum="${esc(s.id)}" class="${s.id === state.spectrumId ? "active" : ""}">${esc(s.id)}</button>`)
+  return `<div class="seg" role="group" aria-label="Panel">${spectra
+    .map((s) => `<button type="button" data-spectrum="${esc(s.id)}" aria-pressed="${s.id === state.spectrumId}">${esc(s.id)}</button>`)
     .join("")}</div>`;
 }
 
 function peaksCard(t) {
   const spectra = currentSpectra(t);
   const s = spectra.find((x) => x.id === state.spectrumId) || spectra[0];
-  let html = `<div class="card" id="peaks-card">${stageHead(3, "Peaks and header → spectra.mgf", s ? `${s.peaks.length} peaks` : "")}`;
-  if (!s) return html + `<div class="hint">No spectrum for this image.</div></div>`;
+  let html = `<section class="card stage" id="stage-3">${stageHead(3, "Peaks and header → spectra.mgf", s ? `${s.peaks.length} peaks` : "")}
+    <p class="stage-sub">Labelled sticks take the printed m/z; unlabelled ones take it from the calibration. Heights become relative intensity.</p>`;
+  if (!s) return html + `<p class="hint">No spectrum for this image.</p></section>`;
   html += spectrumTabs(spectra);
   const panel = t.live ? t.panels.find((p) => p.spectrum_id === s.id) : null;
   const meta = Object.entries(s.metadata).filter(([k]) => k !== "TITLE");
-  const mgf =
-    s.mgf ??
-    ["BEGIN IONS", `TITLE=${s.id}`, ...meta.map(([k, v]) => `${k}=${v}`), ...s.peaks.map(([a, b]) => `${a.toFixed(4)} ${b.toFixed(4)}`), "END IONS"].join("\n");
-  html += legend([["Extracted peaks (relative intensity)", "--series-1"]]);
+  const mgf = s.mgf ?? ["BEGIN IONS", `TITLE=${s.id}`, ...meta.map(([k, v]) => `${k}=${v}`), ...s.peaks.map(([a, b]) => `${a.toFixed(4)} ${b.toFixed(4)}`), "END IONS"].join("\n");
+  html += legend([[`Extracted peaks · ${s.id}`, "--series-1"]]);
   html += stickChart([{ peaks: s.peaks, cls: "stick-q", name: s.id }]);
-  html += `<div class="grid2" style="margin-top:10px"><div>
-      <h3 style="margin-top:0">Header read off the picture</h3>
-      ${meta.length ? `<dl class="kv">${meta.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : `<p class="hint">No header fields printed (or none read).</p>`}
-      ${panel && panel.other_text.length ? `<h3>Other text OCR'd</h3><div class="smiles">${panel.other_text.map(esc).join("<br>")}</div>` : ""}
+  html += `<div class="grid2" style="margin-top:14px"><div>
+      <h3 style="margin-top:0">Header read off the figure</h3>
+      ${meta.length ? `<dl class="kv">${meta.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>` : `<p class="hint">No header fields printed (or none read). Nothing is guessed.</p>`}
+      ${panel && panel.other_text.length ? `<h3>Other text OCR'd</h3><div class="ocr-text">${panel.other_text.map(esc).join("<br>")}</div>` : ""}
     </div><div>
-      <h3 style="margin-top:0">MGF block</h3>
-      <pre class="mgf">${esc(mgf)}</pre>
-    </div></div></div>`;
+      <h3 style="margin-top:0">MGF block <button class="copy" type="button" data-copy>Copy</button></h3>
+      <pre class="mgf" id="mgf-block">${esc(mgf)}</pre>
+    </div></div></section>`;
   return html;
 }
 
-// ------------------------------------------------------------ identification
+function setupScrollSpy() {
+  state.spy?.disconnect();
+  const links = $$("#stage-nav a");
+  links.forEach((a) => (a.hidden = !document.getElementById(`stage-${a.dataset.stage}`)));
+  state.spy = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const n = e.target.id.split("-")[1];
+      links.forEach((a) => a.classList.toggle("active", a.dataset.stage === n));
+    }
+  }, { rootMargin: "-140px 0px -55% 0px" });
+  $$(".stage").forEach((el) => state.spy.observe(el));
+  if (!links.some((a) => a.classList.contains("active"))) links[0]?.classList.add("active");
+}
+
+// =====================================================================
+// Explorer: identification
+// =====================================================================
 
 async function loadIdentification() {
   clearTimeout(state.identifyTimer);
   const id = state.spectrumId;
   const body = $("#identify-body");
   if (!body) return;
-  if (!id) { body.textContent = "No spectrum to identify."; return; }
+  if (!id) { body.innerHTML = `<p class="hint">No spectrum to identify.</p>`; return; }
   try {
     const r = await api("/api/identify", { id });
     if (state.spectrumId !== id || !$("#identify-body")) return;
@@ -417,28 +560,24 @@ async function loadIdentification() {
     renderIdentification();
     if (r.reference.state === "loading") state.identifyTimer = setTimeout(loadIdentification, 4000);
   } catch (error) {
-    body.innerHTML = `<div class="banner err">${esc(error.message)}</div>`;
+    body.innerHTML = `<div class="banner err"><div>${esc(error.message)}</div></div>`;
   }
 }
 
-function molBox(svg, width = 240) {
-  return svg ? `<div class="mol" style="width:${width}px">${svg}</div>` : `<div class="hint">No structure.</div>`;
+function molBox(svg, label = "No structure drawn") {
+  return svg ? `<div class="mol">${svg}</div>` : `<div class="mol-empty">${esc(label)}</div>`;
 }
 
 function renderIdentification() {
   const r = state.identify;
-  const spectra = currentSpectra(state.trace);
-  let html = spectrumTabs(spectra);
-
-  if (r.error) html += `<div class="banner err">${esc(r.error)}</div>`;
+  let html = spectrumTabs(currentSpectra(state.trace));
+  if (r.error) html += `<div class="banner err"><div>${esc(r.error)}</div></div>`;
 
   if (!r.decision) {
     const ref = r.reference;
-    html += `<div class="banner ${ref.state === "loading" ? "warn" : "err"}">Live search ${ref.state === "loading" ? "waits for the library to finish loading" : "is unavailable"}: ${esc(ref.message)}</div>`;
-    html += `<h3>Submitted answer (structures.csv)</h3>`;
-    html += submittedRow(r);
+    html += `<div class="banner ${ref.state === "loading" ? "warn" : "err"}"><div>Live search ${ref.state === "loading" ? "starts when the library finishes loading" : "isn't available on this machine"}. ${esc(ref.message)}</div></div>`;
+    html += `<h3>Saved answer · structures.csv</h3>${submittedRow(r)}`;
     $("#identify-body").innerHTML = html;
-    $("#identify-body").className = "";
     return;
   }
 
@@ -448,51 +587,41 @@ function renderIdentification() {
   const cand = (r.candidate_hits || [])[0];
   const strong = best && best.score >= th.strong_library && !best.shifted;
   const libSoft = !best || best.shifted;
+  const candWins = cand && cand.score >= th.min_candidate && libSoft;
 
-  html += `<div class="decision">
-    <div class="step pass"><span class="icon">1</span><div>Precursor <b>${fmt(q.precursor)}</b> ${q.precursor_stated ? "printed on the figure" : "inferred from the heaviest peak"} ·
-      ${q.positive === null ? "ion mode unknown" : q.positive ? "positive mode" : "negative mode"} ·
-      search window ±${th.precursor_window} Da (analogues up to ±250 Da)${q.formula ? ` · printed formula <b>${esc(q.formula)}</b> filters library and candidates` : ""}. ${r.library_considered} library spectra re-scored.</div></div>
-    <div class="step ${strong ? "pass" : "fail"}"><span class="icon">${strong ? "✓" : "✗"}</span><div>Strong library match needs cosine ≥ ${th.strong_library} at the same precursor.
-      Best compound: ${best ? `<b>${fmt(best.score, 3)}</b>${best.shifted ? " (analogue — shifted precursor)" : ""}` : "none"}.</div></div>
-    ${strong ? "" : `<div class="step ${cand && cand.score >= th.min_candidate && libSoft ? "pass" : "fail"}"><span class="icon">${cand && cand.score >= th.min_candidate && libSoft ? "✓" : "✗"}</span><div>
-      Candidate structures: ${r.candidates_in_mass_window} fit the precursor mass${q.formula ? " and formula" : ""}.
-      Best explains <b>${cand ? fmt(cand.score * 100, 1) + "%" : "–"}</b> of the intensity (needs ≥ ${th.min_candidate * 100}%, and the library hit must be weak or an analogue).</div></div>`}
-    <div class="step final"><span class="icon">→</span><div>Answer: <span class="badge ${esc(d.source)}">${esc(d.source)}</span>
-      score ${fmt(d.score, 3)} ${d.note ? `· <span class="smiles">${esc(d.note)}</span>` : ""}</div></div>
-  </div>`;
+  html += `<ol class="timeline">
+    <li class="pass"><span class="dot">1</span><div class="body">Precursor <b>${fmt(q.precursor)}</b> ${q.precursor_stated ? "printed on the figure" : "inferred from the heaviest peak"} ·
+      ${q.positive === null ? "ion mode unknown" : q.positive ? "positive mode" : "negative mode"} · window ±${th.precursor_window} Da${q.formula ? ` · printed formula <b>${esc(q.formula)}</b> narrows both searches` : ""}. ${num(r.library_considered)} library spectra re-scored.</div></li>
+    <li class="${strong ? "pass" : "fail"}"><span class="dot">${strong ? "✓" : "✗"}</span><div class="body">A strong library match needs cosine ≥ ${th.strong_library} at the same precursor. Best compound: ${best ? `<b>${fmt(best.score, 3)}</b>${best.shifted ? " (analogue at a shifted precursor)" : ""}` : "none"}.</div></li>
+    ${strong ? "" : `<li class="${candWins ? "pass" : "fail"}"><span class="dot">${candWins ? "✓" : "✗"}</span><div class="body">${num(r.candidates_in_mass_window)} candidate structures fit the mass${q.formula ? " and formula" : ""}. The best explains <b>${cand ? fmt(cand.score * 100, 1) + "%" : "–"}</b> of the intensity (needs ≥ ${th.min_candidate * 100}%${libSoft ? "" : "; a candidate can only win when the library has no exact-precursor hit, and here it has one"}).</div></li>`}
+    <li class="final"><span class="dot">→</span><div class="body">Answer <span class="badge ${esc(d.source)}">${esc(d.source)}</span> · score ${fmt(d.score, 3)}${d.note ? ` · <span class="smiles">${esc(d.note)}</span>` : ""}</div></li>
+  </ol>`;
 
-  html += `<div class="result-row"><div>${molBox(r.decision_svg, 250)}
-      <div class="smiles" style="margin-top:6px">${esc(d.smiles) || "no call"}</div>
-      <div class="smiles">InChIKey14 ${esc(d.inchikey14) || "–"}</div>
-      ${r.submitted && r.submitted.inchikey14 && d.inchikey14 && r.submitted.inchikey14 !== d.inchikey14 ? `<div class="banner warn">structures.csv holds a different answer (${esc(r.submitted.inchikey14)}); re-run <code>biohack-identify</code> to update it.</div>` : ""}
+  html += `<div class="result-row"><div>${molBox(r.decision_svg, "No call")}
+      <p class="smiles" style="margin:8px 0 2px">${esc(d.smiles) || "no call"}</p>
+      <p class="smiles" style="margin:0">InChIKey14 ${esc(d.inchikey14) || "–"}</p>
+      ${r.submitted && r.submitted.inchikey14 && d.inchikey14 && r.submitted.inchikey14 !== d.inchikey14 ? `<div class="banner warn" style="margin-top:10px"><div>structures.csv holds a different answer (${esc(r.submitted.inchikey14)}). Re-run <code>biohack-identify</code> to update it.</div></div>` : ""}
     </div><div>
-      <h3 style="margin-top:0">Mirror plot: extracted (up) vs library hit (down)</h3>
+      <h3 style="margin-top:0">Mirror plot · extracted above, library below</h3>
       <div id="mirror"></div>
     </div></div>`;
 
-  html += `<h3>Library hits (click to compare)</h3><div class="scroll"><table>
-    <tr><th>#</th><th class="num">score</th><th>type</th><th class="num">precursor</th><th>adduct</th><th>formula</th><th>library entry</th></tr>
-    ${hits
-      .map(
-        (h, i) => `<tr class="clickable ${i === state.hitIndex ? "selected" : ""}" data-hit="${i}">
+  html += `<h3>Library hits · click a row to compare</h3><div class="scroll"><table>
+    <thead><tr><th>#</th><th class="num">score</th><th>match</th><th class="num">precursor</th><th>adduct</th><th>formula</th><th>library entry</th></tr></thead><tbody>
+    ${hits.map((h, i) => `<tr class="clickable ${i === state.hitIndex ? "selected" : ""}" data-hit="${i}" tabindex="0">
         <td>${i + 1}${h.chosen ? " ★" : ""}</td><td class="num">${fmt(h.score, 3)}</td><td>${h.shifted ? "analogue" : "exact"}</td>
-        <td class="num">${fmt(h.precursor)}</td><td>${esc(h.adduct)}</td><td>${esc(h.formula)}</td><td class="smiles">${esc(h.title)}</td></tr>`
-      )
-      .join("") || `<tr><td colspan="7" class="hint">No library spectra within the precursor window.</td></tr>`}
-  </table></div>`;
+        <td class="num">${fmt(h.precursor)}</td><td>${esc(h.adduct)}</td><td>${esc(h.formula)}</td><td class="smiles">${esc(h.title)}</td></tr>`).join("") ||
+      `<tr><td colspan="7" class="hint">No library spectra within the precursor window.</td></tr>`}
+  </tbody></table></div>`;
 
   if ((r.candidate_hits || []).length) {
-    html += `<h3>Candidate structures that fit the mass (fragment explanation)</h3><div class="scroll"><table>
-      <tr><th>candidate</th><th class="num">explained</th><th>as</th><th class="num">mass</th><th>SMILES</th></tr>
-      ${r.candidate_hits
-        .map((c) => `<tr><td>${esc(c.id)}</td><td class="num">${fmt(c.score * 100, 1)}%</td><td>${esc(c.adduct)}</td><td class="num">${fmt(c.mass)}</td><td class="smiles">${esc(c.smiles)}</td></tr>`)
-        .join("")}
-    </table></div>`;
+    html += `<h3>Candidate structures that fit the mass</h3><div class="scroll"><table>
+      <thead><tr><th>candidate</th><th class="num">explained</th><th>as</th><th class="num">mass</th><th>SMILES</th></tr></thead><tbody>
+      ${r.candidate_hits.map((c) => `<tr><td>${esc(c.id)}</td><td class="num">${fmt(c.score * 100, 1)}%</td><td>${esc(c.adduct)}</td><td class="num">${fmt(c.mass)}</td><td class="smiles">${esc(c.smiles)}</td></tr>`).join("")}
+    </tbody></table></div>`;
   }
 
   $("#identify-body").innerHTML = html;
-  $("#identify-body").className = "";
   renderMirror();
 }
 
@@ -503,142 +632,212 @@ function renderMirror() {
   if (!box) return;
   if (!hit) { box.innerHTML = stickChart([{ peaks: r.query.peaks, cls: "stick-q", name: "extracted" }]); return; }
   box.innerHTML =
-    legend([["Extracted from image", "--series-1"], [`Library #${state.hitIndex + 1} (${fmt(hit.score, 3)})`, "--series-2"]]) +
-    stickChart(
-      [
-        { peaks: r.query.peaks, cls: "stick-q", name: "extracted" },
-        { peaks: hit.peaks, cls: "stick-r", name: `library #${state.hitIndex + 1}`, down: true },
-      ],
-      { height: 280, labelTop: 4 }
-    ) +
-    `<div style="display:flex;gap:12px;align-items:center;margin-top:6px">${molBox(hit.svg, 140)}<div class="smiles">${esc(hit.smiles)}</div></div>`;
+    legend([["Extracted from the image", "--series-1"], [`Library hit #${state.hitIndex + 1} · score ${fmt(hit.score, 3)}`, "--series-2"]]) +
+    stickChart([
+      { peaks: r.query.peaks, cls: "stick-q", name: "extracted" },
+      { peaks: hit.peaks, cls: "stick-r", name: `library #${state.hitIndex + 1}`, down: true },
+    ], { height: 300, labelTop: 4 }) +
+    `<div class="mirror-mol">${molBox(hit.svg)}<div class="smiles">${esc(hit.smiles)}</div></div>`;
 }
 
 function submittedRow(r) {
   const s = r.submitted || {};
   if (!s.smiles && !s.inchikey14) return `<p class="hint">No call in structures.csv for ${esc(r.id)}.</p>`;
-  return `<div class="result-row"><div>${molBox(r.submitted_svg, 250)}</div><div>
+  return `<div class="result-row"><div>${molBox(r.submitted_svg, "Structure drawing needs RDKit")}</div><div>
     <dl class="kv"><dt>spectrum</dt><dd>${esc(r.id)}</dd><dt>SMILES</dt><dd>${esc(s.smiles) || "–"}</dd><dt>InChIKey14</dt><dd>${esc(s.inchikey14) || "–"}</dd></dl></div></div>`;
 }
 
-// ------------------------------------------------------------ binders
+// =====================================================================
+// Binders
+// =====================================================================
 
 async function renderBinders() {
   const box = $("#binder-cards");
-  box.innerHTML = `<div class="hint">Loading…</div>`;
+  box.innerHTML = [1, 2, 3].map(() => `<div class="card"><div class="skeleton" style="height:240px"></div></div>`).join("");
   try {
     const { targets } = await api("/api/binders");
     if (!targets.length) {
-      box.innerHTML = `<div class="card empty">No targets yet — <code>targets.csv</code> is empty and no pockets were found.</div>`;
+      box.innerHTML = `<div class="card empty-state"><h2>No targets yet</h2><p><code>targets.csv</code> is empty and no pockets were found for this source.</p></div>`;
       return;
     }
-    box.innerHTML = targets
-      .map((t) => {
-        const p = t.pocket;
-        const pocket = p
-          ? `<p class="hint">Pocket centre (${fmt(+p.centre_x, 1)}, ${fmt(+p.centre_y, 1)}, ${fmt(+p.centre_z, 1)}) Å · box ${p.size_x} × ${p.size_y} × ${p.size_z} Å</p>`
-          : "";
-        const guesses = t.guesses.length
-          ? t.guesses
-              .map(
-                (g) => `<div class="guess">${molBox(g.svg, 110)}<div>
-                <div><span class="rank">#${esc(g.rank)}</span> spectrum <a href="#" data-goto="${esc(g.spectrum_id)}"><code>${esc(g.spectrum_id)}</code></a></div>
-                <div class="smiles">${esc(g.smiles) || "structure not identified"}</div></div></div>`
-              )
-              .join("")
-          : `<div class="banner warn">No guesses yet. Docking (step 6) fills this in.</div>`;
-        return `<div class="card"><h2>Target ${esc(t.target_id)}</h2>${pocket}${guesses}
-          <p class="hint" style="margin-top:8px">Rank-1 pose: ${t.pose_file ? `<code>${esc(t.pose_file)}</code>` : "not written yet"}</p></div>`;
-      })
-      .join("");
+    box.innerHTML = targets.map((t) => {
+      const p = t.pocket;
+      const chips = p
+        ? `<div class="chips"><span class="chip">centre ${fmt(+p.centre_x, 1)}, ${fmt(+p.centre_y, 1)}, ${fmt(+p.centre_z, 1)} Å</span><span class="chip">box ${esc(p.size_x)} × ${esc(p.size_y)} × ${esc(p.size_z)} Å</span></div>`
+        : "";
+      const [top, ...rest] = t.guesses;
+      const pose = t.pose_file ? `<span class="chip ok pose" title="${esc(t.pose_file)}">pose ✓</span>` : `<span class="chip pose">no pose</span>`;
+      const topHtml = top
+        ? `<div class="top-guess">${molBox(top.svg, "Structure not drawn")}
+            <div><div class="rank-tag">Rank 1</div>
+              <a href="#" class="spec-link" data-goto="${esc(top.spectrum_id)}">${esc(top.spectrum_id)}</a>
+              <p class="smiles" style="margin:4px 0 0">${esc(top.smiles) || "structure not identified"}</p></div></div>`
+        : `<div class="banner warn"><div>No guesses yet. Docking fills this in.</div></div>`;
+      const restHtml = rest.length
+        ? `<div class="other-guesses">${rest.map((g) => `<div class="other-guess"><span class="r">#${esc(g.rank)}</span>${molBox(g.svg, "–")}
+            <div><a href="#" data-goto="${esc(g.spectrum_id)}">${esc(g.spectrum_id)}</a><div class="smiles">${esc((g.smiles || "").slice(0, 70)) || "not identified"}</div></div></div>`).join("")}</div>`
+        : "";
+      return `<article class="card binder"><div class="binder-head"><h2>Target ${esc(t.target_id)}</h2>${pose}</div>${chips}${topHtml}${restHtml}</article>`;
+    }).join("");
   } catch (error) {
-    box.innerHTML = `<div class="banner err">${esc(error.message)}</div>`;
+    box.innerHTML = `<div class="card"><div class="banner err"><div>${esc(error.message)}</div></div></div>`;
   }
 }
 
-// ------------------------------------------------------------ wiring
+// =====================================================================
+// Navigation and wiring
+// =====================================================================
 
-function showTab(tab) {
+function showTab(tab, { focus = false } = {}) {
   state.tab = tab;
-  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-  document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${tab}`));
-  if (tab === "overview") { renderOverview(); refreshStatus(); }
-  if (tab === "binders") renderBinders();
-  if (tab === "explorer" && !state.images.length) loadImages();
+  $$(".tabs [role=tab]").forEach((b) => {
+    const on = b.dataset.tab === tab;
+    b.setAttribute("aria-selected", on);
+    b.tabIndex = on ? 0 : -1;
+    if (on && focus) b.focus();
+  });
+  $$(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${tab}`));
+  if (tab === "overview") { renderOverview(); refreshStatus(); history.replaceState(null, "", location.pathname); }
+  if (tab === "binders") { renderBinders(); history.replaceState(null, "", "#binders"); }
+  if (tab === "explorer") {
+    if (!state.images.length) loadImages();
+    else if (!state.image) renderEmptyExplorer();
+  }
+  scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+}
+
+async function runDemo() {
+  const available = state.status?.sources?.[DEMO.source]?.available;
+  if (available && state.source !== DEMO.source) setSource(DEMO.source, { quiet: true });
+  showTab("explorer");
+  if (!state.images.length) await loadImages();
+  const pick = state.images.find((i) => i.name === DEMO.image) || state.images[0];
+  if (pick) selectImage(pick.name);
+}
+
+function setSource(src, { quiet = false } = {}) {
+  state.source = src;
+  $("#source").value = src;
+  store.set("source", src);
+  state.images = [];
+  state.image = null;
+  state.trace = null;
+  if (!quiet) showTab(state.tab);
+}
+
+function gotoSpectrum(id) {
+  const stem = id.replace(/[a-z]$/, "");
+  showTab("explorer");
+  const open = async () => {
+    const im = state.images.find((i) => i.name.startsWith(stem + "."));
+    if (!im) return;
+    await selectImage(im.name);
+    if (state.trace && id !== state.spectrumId) $(`[data-spectrum="${id}"]`)?.click();
+  };
+  state.images.length ? open() : loadImages().then(open);
 }
 
 document.addEventListener("click", (event) => {
-  const tabButton = event.target.closest(".tabs button");
+  const t = event.target;
+  const tabButton = t.closest(".tabs [role=tab]");
   if (tabButton) return showTab(tabButton.dataset.tab);
 
-  const li = event.target.closest(".image-list li");
-  if (li) return selectImage(li.dataset.name);
+  const tabLink = t.closest("[data-tab-link]");
+  if (tabLink) { event.preventDefault(); return showTab(tabLink.dataset.tabLink); }
 
-  const spec = event.target.closest("[data-spectrum]");
+  if (t.closest("[data-demo]")) return runDemo();
+
+  if (t.closest("#status-pill")) {
+    showTab("overview");
+    setTimeout(() => $("#system-card")?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" }), 60);
+    return;
+  }
+
+  const item = t.closest("#image-list [data-name]");
+  if (item) { clearTimeout(state.selectTimer); return selectImage(item.dataset.name); }
+
+  const spec = t.closest("[data-spectrum]");
   if (spec) {
     state.spectrumId = spec.dataset.spectrum;
-    $("#peaks-card").outerHTML = peaksCard(state.trace);
-    $("#identify-body").innerHTML = "Loading…";
+    $("#stage-3").outerHTML = peaksCard(state.trace);
+    setupScrollSpy();
+    $("#identify-body").innerHTML = `<div class="skeleton" style="height:180px"></div>`;
     return loadIdentification();
   }
 
-  const row = event.target.closest("[data-hit]");
+  const row = t.closest("[data-hit]");
   if (row) {
     state.hitIndex = +row.dataset.hit;
-    document.querySelectorAll("[data-hit]").forEach((r) => r.classList.toggle("selected", r === row));
+    $$("[data-hit]").forEach((r) => r.classList.toggle("selected", r === row));
     return renderMirror();
   }
 
-  const go = event.target.closest("[data-goto]");
-  if (go) {
-    event.preventDefault();
-    const id = go.dataset.goto;
-    const stem = id.replace(/[a-z]$/, "");
-    showTab("explorer");
-    const open = () => {
-      const im = state.images.find((i) => i.name.startsWith(stem + "."));
-      if (im) selectImage(im.name).then(() => {
-        if (state.trace && id !== state.spectrumId) document.querySelector(`[data-spectrum="${id}"]`)?.click();
-      });
-    };
-    state.images.length ? open() : loadImages().then(open);
+  const go = t.closest("[data-goto]");
+  if (go) { event.preventDefault(); return gotoSpectrum(go.dataset.goto); }
+
+  const copy = t.closest("[data-copy]");
+  if (copy) {
+    navigator.clipboard?.writeText($("#mgf-block").textContent).then(() => {
+      copy.textContent = "Copied";
+      setTimeout(() => (copy.textContent = "Copy"), 1400);
+    });
+    return;
   }
+
+  const navLink = t.closest("#stage-nav a");
+  if (navLink) {
+    event.preventDefault();
+    document.getElementById(`stage-${navLink.dataset.stage}`)?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  // Tabs: arrow keys move between them (WAI-ARIA tabs pattern).
+  const tab = event.target.closest?.(".tabs [role=tab]");
+  if (tab && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+    const tabs = $$(".tabs [role=tab]");
+    const i = tabs.indexOf(tab) + (event.key === "ArrowRight" ? 1 : -1);
+    showTab(tabs[(i + tabs.length) % tabs.length].dataset.tab, { focus: true });
+    event.preventDefault();
+    return;
+  }
+  // Explorer: up/down steps through images, unless focus is in another control.
+  if (state.tab === "explorer" && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    if (event.target.matches?.("input:not(#filter), select, textarea, .scroll, .scroll *")) return;
+    event.preventDefault();
+    stepImage(event.key === "ArrowDown" ? 1 : -1);
+    return;
+  }
+  const row = event.target.closest?.("[data-hit]");
+  if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
 });
 
 document.addEventListener("change", (event) => {
   const layer = event.target.dataset?.layer;
-  if (layer) {
-    document.querySelectorAll(`g[data-layer="${layer}"]`).forEach((g) => (g.style.display = event.target.checked ? "" : "none"));
-  }
+  if (layer) $$(`g[data-layer="${layer}"]`).forEach((g) => (g.style.display = event.target.checked ? "" : "none"));
 });
 
 $("#filter").addEventListener("input", renderImageList);
-$("#source").addEventListener("change", (event) => {
-  state.source = event.target.value;
-  localStorage.setItem("source", state.source);
-  state.images = [];
-  state.image = null;
-  $("#stages").innerHTML = `<div class="card empty">Pick an image on the left to run the extractor on it and follow each stage.</div>`;
-  showTab(state.tab);
-  if (state.tab !== "explorer") loadImages();
-});
+$("#source").addEventListener("change", (event) => setSource(event.target.value));
 $("#theme").addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
-  localStorage.setItem("theme", next);
+  store.set("theme", next);
 });
 
 (async function init() {
-  const theme = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const theme = store.get("theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
   document.documentElement.dataset.theme = theme;
   await refreshStatus();
-  const [src, name] = location.hash.slice(1).split("/");
+  const hash = location.hash.slice(1);
+  const [src, name] = hash.split("/");
   if (src && name) {
-    state.source = src;
-    $("#source").value = src;
+    setSource(src, { quiet: true });
     showTab("explorer");
     await loadImages();
     selectImage(decodeURIComponent(name));
+  } else if (hash === "binders") {
+    showTab("binders");
   } else {
     showTab("overview");
   }
