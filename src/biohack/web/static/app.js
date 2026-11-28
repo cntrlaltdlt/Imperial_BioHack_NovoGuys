@@ -157,11 +157,15 @@ async function refreshStatus() {
       `<p class="hint" style="margin-top:10px">${esc(ref.message)}</p>` +
       (s.dependencies["tesseract binary"] ? "" : `<div class="banner warn">Tesseract is not installed, so live extraction cannot run. The explorer will show the spectra already in <code>spectra.mgf</code> instead.</div>`);
 
-    if (ref.state === "loading") setTimeout(refreshStatus, 3000);
+    // Keep checking while not ready, so a restarted server shows up without a reload.
+    clearTimeout(state.statusTimer);
+    if (ref.state !== "ready") state.statusTimer = setTimeout(refreshStatus, ref.state === "loading" ? 3000 : 30000);
     return s;
   } catch (error) {
     pill.className = "pill err";
     pill.textContent = "backend offline";
+    clearTimeout(state.statusTimer);
+    state.statusTimer = setTimeout(refreshStatus, 10000);
   }
 }
 
@@ -558,7 +562,7 @@ function showTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === `tab-${tab}`));
-  if (tab === "overview") renderOverview();
+  if (tab === "overview") { renderOverview(); refreshStatus(); }
   if (tab === "binders") renderBinders();
   if (tab === "explorer" && !state.images.length) loadImages();
 }
