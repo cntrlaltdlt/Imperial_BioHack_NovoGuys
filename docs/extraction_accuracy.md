@@ -70,3 +70,32 @@ The audit lives in `src/biohack/extract/audit.py`:
 ```
 uv run biohack-audit
 ```
+
+## Known remaining weakness: labels over crowded clusters
+
+Where several labels are stacked over a tight group of sticks, each label
+is attached to the nearest stick by calibrated position, and the tallest
+stick wins when more than one is in reach. In a cluster a few pixels wide
+that tie-break can hand a label to a neighbour, and the intensities follow
+the stick rather than the label.
+
+Two things show it:
+
+* **A base peak on the wrong stick.** In `0225` the figure puts `577.5098`
+  at 100% and `619.5239` near 70%; the extractor returns `619.524` as the
+  base peak and `577.5098` at 0.48.
+* **Ties at full intensity.** About 13% of spectra carry two or more peaks
+  at an intensity of exactly 1.0, which is what several labels sharing one
+  stick's height looks like.
+
+The masses themselves are unaffected -- a label's printed value is used
+verbatim, and the peak count is right -- so this costs intensity accuracy,
+not peak identity.
+
+**What we would do with more time.** Resolve a cluster as a whole rather
+than label by label: take the labels over a blob in printed order, take
+the blob's sticks in position order, and match the two sequences against
+each other, so that a label can only take a stick that its neighbours have
+not already taken. Where the counts disagree, fall back to the present
+nearest-stick rule. That turns a series of independent local choices into
+one assignment per cluster, which is what the figure itself encodes.

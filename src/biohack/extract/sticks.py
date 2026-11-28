@@ -30,6 +30,11 @@ DROP_FRACTION = 0.4
 STICK_FLOOR_FRACTION = 0.65
 # A leader line's darkest pixel is lighter than this fraction of a stick's.
 LEADER_CORE_FRACTION = 0.7
+# Darkest the axis's smear into the row above it is taken to be. The smear
+# is anti-aliasing, so it is always faint; a row darker than this across
+# most of its width is a crowd of peaks, not smear, and subtracting it
+# would erase the very sticks being looked for.
+MAX_SMEAR = 0.3
 
 
 @dataclass(frozen=True)
@@ -74,7 +79,7 @@ def _ink_above_axis(darkness: np.ndarray, panel: Panel) -> np.ndarray:
         return np.zeros((0, len(columns)), dtype=np.float32)
     source_rows = local_top[None, :] - 1 - np.arange(n_rows)[:, None]
     area = darkness[np.clip(source_rows, 0, None), columns[None, :]]
-    background = np.median(area, axis=1, keepdims=True)
+    background = np.minimum(np.median(area, axis=1, keepdims=True), MAX_SMEAR)
     return np.clip(area - background, 0.0, 1.0)
 
 

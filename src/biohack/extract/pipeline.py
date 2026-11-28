@@ -67,7 +67,8 @@ def extract_image(path: str | Path) -> list[Spectrum]:
     for index, (sticks, labels, other_text) in enumerate(readings):
         spectrum = Spectrum(_spectrum_id(path.stem, index, len(panels)), other_text=other_text)
         spectrum.peaks = _build_peaks(sticks, labels, calibration)
-        spectrum.metadata = parse_header(other_text)
+        heaviest = max((mz for mz, _ in spectrum.peaks), default=None)
+        spectrum.metadata = parse_header(other_text, max_peak_mz=heaviest)
         adducts = [label for label in labels if label.adduct]
         if adducts:  # an adduct is printed next to the precursor peak
             spectrum.metadata["ADDUCT"] = adducts[0].adduct
