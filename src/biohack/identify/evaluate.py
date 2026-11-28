@@ -1,0 +1,105 @@
+"""Measure how often identification is right, using the library as truth.
+
+The challenge spectra have no answer key, so accuracy is measured on
+library spectra instead: hide some, degrade them the way our extractor
+degrades a figure, and see whether they are found again.
+
+The degradation is the point. A library spectrum read straight back out of
+the library would be matched perfectly and tell us nothing, so each test
+spectrum is put through what the images do to a spectrum: only the strong
+peaks are drawn, weak ones are measured from pixels and come back with
+tenths-of-a-Dalton error, and the header is often missing.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from biohack.identify.library import Library
+from biohack.identify.pipeline import _implied_precursor
+from biohack.identify.search import LibrarySearch
+
+# Peaks below this fraction of the tallest are usually too small to label,
+# so their m/z comes from a pixel position rather than printed text.
+LABEL_THRESHOLD = 0.15
+PIXEL_ERROR = 0.25  # Da, typical for a peak measured off the plot
+
+
+def degrade(
+    mz: np.ndarray, intensity: np.ndarray, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Make a library spectrum look like one read off a figure."""
+    keep = intensity >= 0.01  # below this nothing is drawn at all
+    mz, intensity = mz[keep].copy(), intensity[keep].copy()
+    if mz.size == 0:
+        return mz, intensity
+    unlabelled = intensity < LABEL_THRESHOLD
+    mz[unlabelled] += rng.normal(0.0, PIXEL_ERROR, unlabelled.sum())
+    order = np.argsort(mz)
+    return mz[order], intensity[order]
+
+
+def evaluate(
+    library: Library,
+    n_spectra: int = 300,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Report top-1 accuracy on degraded, held-out library spectra.
+
+    The spectrum being tested is hidden from the search, so a hit has to
+    come from a *different* measurement of the same compound. That is the
+    honest question -- can this compound be recognised at all -- rather
+    than whether we can find the exact row we started from. Only compounds
+    the library measured more than once can be tested this way.
+    """
+    rng = np.random.default_rng(seed)
+    search = LibrarySearch(library)
+    # Only compounds with another measurement left in the library.
+    keys, counts = np.unique(library.inchikeys, return_counts=True)
+    repeated = set(keys[counts >= 2].tolist())
+    usable = np.flatnonzero(
+        np.isfinite(library.precursor_mz)
+        & np.isin(library.inchikeys, list(repeated))
+    )
+    chosen = rng.choice(usable, size=min(n_spectra, usable.size), replace=False)
+
+    correct = correct_without_header = attempted = 0
+    for index in chosen:
+        mz, intensity = library.peaks(int(index))
+        mz, intensity = degrade(mz, intensity, rng)
+        if mz.size < 3:
+            continue
+        attempted += 1
+        truth = str(library.inchikeys[index]).split("-")[0]
+
+        blocked = np.arange(len(library)) == index
+        for with_header in (True, False):
+            # Without a header the pipeline does not give up on a precursor:
+            # it guesses one from the heaviest visible peak and widens the
+            # window to suit. The test does the same, so the number means
+            # "a figure that printed no header", not "no precursor at all".
+            precursor = (
+                float(library.precursor_mz[index]) if with_header else _implied_precursor(mz, intensity)
+            )
+            matches = search.search(
+                mz,
+                intensity,
+                precursor=precursor,
+                positive=bool(library.positive[index]) if with_header else None,
+                precursor_tolerance=0.6 if with_header else 3.0,
+            )
+            hit = search.best_compound([m for m in matches if not blocked[m.index]])
+            if hit is None:
+                continue
+            found = str(library.inchikeys[hit.index]).split("-")[0]
+            if found == truth:
+                if with_header:
+                    correct += 1
+                else:
+                    correct_without_header += 1
+
+    return {
+        "spectra": attempted,
+        "top1_with_header": correct / attempted if attempted else 0.0,
+        "top1_without_header": correct_without_header / attempted if attempted else 0.0,
+    }
