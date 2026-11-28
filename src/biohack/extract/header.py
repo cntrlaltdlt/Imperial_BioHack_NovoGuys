@@ -6,6 +6,7 @@ left out of the result, never guessed.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 _NUMBER = r"(\d+(?:\.\d+)?)"
@@ -56,11 +57,57 @@ def parse_header(texts: list[str]) -> dict[str, str]:
         fields["SCANS"] = match.group(1)
 
     for text in texts:
-        token = text.strip()
-        if is_formula(token):
-            fields["FORMULA"] = token
+        formula = read_formula(text.strip())
+        if formula:
+            fields["FORMULA"] = formula
             break
     return fields
+
+
+def read_formula(token: str) -> str | None:
+    """Return the molecular formula a text token shows, or None.
+
+    OCR cannot tell the letter O from the digit 0, and in a formula both are
+    common: "C8H8O3" comes back as "C8H803". So every O and 0 in the token
+    is tried both ways, and the reading kept is the one that is a possible
+    molecule. That is nearly always unique, because the wrong readings need
+    far more hydrogens than the carbons could hold (H803) or name an element
+    twice. Among several possible readings the one closest to the OCR text
+    wins.
+    """
+    if not 3 <= len(token) <= 40:
+        return None
+    positions = [i for i, character in enumerate(token) if character in "O0"]
+    if len(positions) > 10:
+        return None
+    best = None
+    for choice in itertools.product("O0", repeat=len(positions)):
+        characters = list(token)
+        for position, character in zip(positions, choice):
+            characters[position] = character
+        reading = "".join(characters)
+        if not _plausible_formula(reading):
+            continue
+        changes = sum(a != b for a, b in zip(reading, token))
+        if best is None or changes < best[0]:
+            best = (changes, reading)
+    return best[1] if best else None
+
+
+def _plausible_formula(token: str) -> bool:
+    """True for a formula that could be a real molecule."""
+    if not is_formula(token):
+        return False
+    counts: dict[str, int] = {}
+    for element, digits in re.findall(r"([A-Z][a-z]?)(\d*)", token):
+        if element in counts or digits.startswith("0"):
+            return False  # an element named twice, or a count like "08"
+        counts[element] = int(digits or 1)
+    # A molecule cannot hold more hydrogens than its skeleton has free
+    # valences: 2C + 2 for a saturated chain, one more per N or P.
+    carbons = counts.get("C", 0)
+    limit = 2 * carbons + counts.get("N", 0) + counts.get("P", 0) + counts.get("Si", 0) * 2 + 3
+    return counts.get("H", 0) <= limit and all(count <= 200 for count in counts.values())
 
 
 def is_formula(token: str) -> bool:

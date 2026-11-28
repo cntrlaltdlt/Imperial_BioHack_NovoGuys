@@ -132,6 +132,38 @@ def _horizontal_lines(ink: np.ndarray) -> list[tuple[int, int, int, int]]:
     return lines
 
 
+def _line_core(ink: np.ndarray, line: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """Drop the rows at the top of a line band that are not the line.
+
+    In a crowded spectrum the sticks touch one another just above the x-axis
+    and make rows of unbroken ink long enough to pass for part of it. They are
+    shorter than the axis they stand on, so dropping the rows well short of
+    the longest leaves the axis itself. Returns None if there is nothing to
+    drop.
+
+    Only the top is trimmed, because sticks stand above the axis and never
+    below it, and the bottom row has to be kept exactly: the tick search
+    probes immediately beneath it.
+    """
+    row_top, row_bottom, _, _ = line
+    runs = [_longest_run(ink[row]) for row in range(row_top, row_bottom + 1)]
+    lengths = [end - start for start, end in runs]
+    threshold = 0.9 * max(lengths)
+    first = row_top
+    for row, length in zip(range(row_top, row_bottom + 1), lengths):
+        if length >= threshold:
+            break
+        first = row + 1
+    if first == row_top or first > row_bottom:
+        return None
+    # The ends are remeasured over the kept rows: taken over the whole band
+    # they would be the sticks' extent, not the axis's.
+    kept = runs[first - row_top :]
+    x_start = int(np.median([start for start, _ in kept]))
+    x_end = int(np.median([end for _, end in kept]))
+    return (first, row_bottom, x_start, x_end)
+
+
 def find_tick_columns(ink: np.ndarray, panel: Panel) -> list[float]:
     """Return the x positions (column centres) of tick marks under the axis."""
     thickness = panel.baseline_bottom - panel.baseline_top + 1
@@ -175,10 +207,9 @@ def find_panels(darkness: np.ndarray) -> list[Panel]:
     # does not. That is what separates the two.
     axes, frame_tops = [], []
     for line in lines:
-        row_top, row_bottom, x_start, x_end = line
-        probe = Panel(0, row_top, row_bottom, x_start, x_end, False)
-        if row_bottom + 4 < height and _evenly_spaced(find_tick_columns(ink, probe), x_end - x_start):
-            axes.append(line)
+        axis = _as_axis(ink, line) if line[1] + 4 < height else None
+        if axis is not None:
+            axes.append(axis)
         else:
             frame_tops.append(line)
 
@@ -195,6 +226,30 @@ def find_panels(darkness: np.ndarray) -> list[Panel]:
         previous_bottom = row_bottom + 1
 
     return panels
+
+
+def _as_axis(
+    ink: np.ndarray, line: tuple[int, int, int, int]
+) -> tuple[int, int, int, int] | None:
+    """Return the line read as an x-axis, or None if it is not one.
+
+    The band is tried as found and then with any touching sticks trimmed off
+    its top. The right reading is the one whose ticks all sit within the
+    line's own span: a tick hangs below the axis, so a tick beyond the end of
+    the span means the span is the sticks' extent and not the axis's.
+    """
+    fallback = None
+    for candidate in (line, _line_core(ink, line)):
+        if candidate is None:
+            continue
+        top, bottom, left, right = candidate
+        ticks = find_tick_columns(ink, Panel(0, top, bottom, left, right, False))
+        if not _evenly_spaced(ticks, right - left):
+            continue
+        if all(left <= tick <= right for tick in ticks):
+            return candidate
+        fallback = fallback or candidate
+    return fallback
 
 
 def _side_line_column(

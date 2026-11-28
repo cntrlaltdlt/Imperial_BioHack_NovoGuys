@@ -263,12 +263,14 @@ def dock_conformers(
         tree = _rigid_tree(conformers.shape[1])
     type_indices = grids.indices_for(atoms)
 
-    # Stage 1 ranks with a softened repulsion, so the shortlist has to be
-    # rescored at full strength before anything is compared against a refined
-    # pose. Mixing the two scales would make a clashing placement look good.
+    # Stage 1 ranks with a softened repulsion, so its placements sit a little
+    # inside the protein. Each one is relaxed against the full scoring function
+    # before it is scored: scoring a soft placement at full strength without
+    # letting it move charges it for clashes it would step out of, which made
+    # the right pose of a rigid molecule lose to a worse one that clashed less.
     shortlist = _rigid_stage(conformers, type_indices, grids, tree, settings)
     candidates = [
-        (_total_energy(grids, conformers, type_indices, tree, index, parameters), index, parameters)
+        _settle(grids, conformers, type_indices, tree, index, parameters, settings)
         for _, index, parameters in shortlist
     ]
     best = min(candidates, key=lambda item: item[0])
@@ -297,6 +299,24 @@ def dock_conformers(
         coords=objective.coords(parameters),
         torsion_angles=parameters[6:].copy(),
     )
+
+
+def _settle(
+    grids: GridMaps,
+    conformers: np.ndarray,
+    type_indices: np.ndarray,
+    tree: TorsionTree,
+    conformer_index: int,
+    parameters: np.ndarray,
+    settings: SearchSettings,
+) -> tuple[float, int, np.ndarray]:
+    """Relax one rigid placement at full repulsion and score it there."""
+    objective = _Objective(grids, conformers[conformer_index], type_indices, tree, flexible=False)
+    _, settled = _minimise(
+        objective, parameters[:6], _bounds(grids, 0), settings.max_minimiser_iterations
+    )
+    energy = _total_energy(grids, conformers, type_indices, tree, conformer_index, settled)
+    return energy, conformer_index, settled
 
 
 def _total_energy(
