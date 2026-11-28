@@ -1,0 +1,303 @@
+"""Turning docking scores into `targets.csv` and the five pose files.
+
+Two things happen here that a plain "sort by score" would get wrong.
+
+**Size bias.** Vina's affinity grows with the number of heavy atoms, so the
+biggest molecule in the set tends to win every pocket. We therefore score a
+molecule for a target on how much it *prefers* that target as well as on how
+hard it binds it, which is the quantity the question actually asks about.
+
+**One binder each.** The brief says five molecules are hidden in the pile and
+each binds one protein, so the rank-1 answers should be a one-to-one matching.
+We solve for the best matching as a whole rather than letting one promiscuous
+molecule take every first place — which is also the sanity check the task asks
+for, enforced rather than merely tested.
+"""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+from biohack.bind.engine import DockingResult
+from biohack.bind.ligand import LigandFilter, pose_to_molblock, prepare_ligand
+from biohack.bind.pockets import Pocket
+
+MAX_GUESSES_PER_TARGET = 3
+"""Hard cap from the brief: a fourth row makes that target score zero."""
+
+
+@dataclass(frozen=True)
+class Molecule:
+    """A distinct structure, and every spectrum that was identified as it."""
+
+    smiles: str
+    spectrum_ids: tuple[str, ...]
+
+    @property
+    def best_spectrum_id(self) -> str:
+        return self.spectrum_ids[0]
+
+
+@dataclass(frozen=True)
+class Guess:
+    """One row of `targets.csv`, with the numbers behind it."""
+
+    target_id: int
+    spectrum_id: str
+    rank: int
+    smiles: str
+    affinity: float
+    selectivity: float
+    combined: float
+
+
+def read_structures(path: Path) -> list[Molecule]:
+    """Group `structures.csv` into distinct molecules.
+
+    Rows with no SMILES are skipped: there is nothing to dock. Spectra sharing
+    a structure are collapsed into one molecule so it is docked once, and the
+    spare spectrum IDs become free lower-ranked guesses later.
+    """
+    by_smiles: dict[str, list[str]] = {}
+    with path.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            smiles = (row.get("smiles") or "").strip()
+            spectrum_id = (row.get("spectrum_id") or "").strip()
+            if not smiles or not spectrum_id:
+                continue
+            by_smiles.setdefault(smiles, []).append(spectrum_id)
+    return [
+        Molecule(smiles=smiles, spectrum_ids=tuple(sorted(ids)))
+        for smiles, ids in sorted(by_smiles.items())
+    ]
+
+
+def read_candidates(path: Path, limit: int | None = None) -> list[Molecule]:
+    """Read `candidates.csv` as stand-in molecules, for testing the pipeline.
+
+    Candidate IDs are used where spectrum IDs would go, so the output is
+    obviously not a real submission.
+    """
+    molecules: list[Molecule] = []
+    with path.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            molecules.append(
+                Molecule(smiles=row["smiles"].strip(), spectrum_ids=(row["candidate_id"].strip(),))
+            )
+            if limit is not None and len(molecules) >= limit:
+                break
+    return molecules
+
+
+def score_matrix(
+    molecules: list[Molecule],
+    results: dict[str, list[DockingResult]],
+    target_ids: list[int],
+    selectivity_weight: float = 1.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[Molecule]]:
+    """Build the affinity, selectivity and combined-score matrices.
+
+    Args:
+        molecules: the distinct structures considered.
+        results: docking results per SMILES, as returned by `dock_molecule`.
+        target_ids: column order.
+        selectivity_weight: how much a molecule's preference for one target
+            counts relative to its raw affinity. 0 reproduces a plain sort by
+            docking score.
+
+    Returns:
+        ``(affinity, selectivity, combined, docked)`` where each matrix is
+        ``(n_docked, n_targets)`` and `docked` lists the molecules that have
+        results, in row order. Lower is better in every matrix.
+    """
+    docked = [molecule for molecule in molecules if molecule.smiles in results]
+    if not docked:
+        empty = np.zeros((0, len(target_ids)))
+        return empty, empty, empty, docked
+
+    by_target = {target_id: column for column, target_id in enumerate(target_ids)}
+    affinity = np.zeros((len(docked), len(target_ids)))
+    for row, molecule in enumerate(docked):
+        for result in results[molecule.smiles]:
+            affinity[row, by_target[result.target_id]] = result.affinity
+
+    # How much better than its own average this molecule does on this target.
+    selectivity = affinity - affinity.mean(axis=1, keepdims=True)
+    combined = affinity + selectivity_weight * selectivity
+    return affinity, selectivity, combined, docked
+
+
+def choose_guesses(
+    docked: list[Molecule],
+    affinity: np.ndarray,
+    selectivity: np.ndarray,
+    combined: np.ndarray,
+    target_ids: list[int],
+) -> list[Guess]:
+    """Pick up to three spectrum IDs per target.
+
+    Rank 1 comes from a one-to-one assignment over all targets at once, so no
+    molecule can be the top answer twice. Ranks 2 and 3 prefer molecules that
+    are not already another target's rank 1 — those are spoken for, and a wrong
+    guess costs nothing, so the slots are better spent on fresh candidates — but
+    they fall back to the assigned ones rather than leave a free slot empty.
+
+    The exception is a molecule identified from several spectra: if we cannot
+    tell which picture it came from, the alternatives are much stronger guesses
+    than the next molecule down, and they take the free slots first.
+    """
+    if not docked:
+        return []
+
+    n_targets = len(target_ids)
+    rows, columns = linear_sum_assignment(combined[:, :n_targets])
+    rank_one: dict[int, int] = {int(column): int(row) for row, column in zip(rows, columns)}
+    assigned_rows = set(rank_one.values())
+
+    guesses: list[Guess] = []
+    for column, target_id in enumerate(target_ids):
+        order: list[int] = []
+        if column in rank_one:
+            order.append(rank_one[column])
+        ranked = [int(row) for row in np.argsort(combined[:, column])]
+        order += [row for row in ranked if row not in order and row not in assigned_rows]
+        order += [row for row in ranked if row not in order]
+
+        rank = 1
+        for row in order:
+            if rank > MAX_GUESSES_PER_TARGET:
+                break
+            molecule = docked[row]
+            # Spend the free slots on this molecule's other spectra first.
+            for spectrum_id in molecule.spectrum_ids:
+                if rank > MAX_GUESSES_PER_TARGET:
+                    break
+                guesses.append(
+                    Guess(
+                        target_id=target_id,
+                        spectrum_id=spectrum_id,
+                        rank=rank,
+                        smiles=molecule.smiles,
+                        affinity=float(affinity[row, column]),
+                        selectivity=float(selectivity[row, column]),
+                        combined=float(combined[row, column]),
+                    )
+                )
+                rank += 1
+    return guesses
+
+
+def write_targets_csv(path: Path, guesses: list[Guess]) -> None:
+    """Write `targets.csv`, refusing to emit more than three rows per target."""
+    counts: dict[int, int] = {}
+    for guess in guesses:
+        counts[guess.target_id] = counts.get(guess.target_id, 0) + 1
+    over = {target: count for target, count in counts.items() if count > MAX_GUESSES_PER_TARGET}
+    if over:
+        raise ValueError(f"too many guesses, those targets would score zero: {over}")
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["target_id", "spectrum_id", "rank"])
+        for guess in sorted(guesses, key=lambda g: (g.target_id, g.rank)):
+            writer.writerow([guess.target_id, guess.spectrum_id, guess.rank])
+
+
+@dataclass(frozen=True)
+class PoseCheck:
+    """Whether a written pose is usable: right frame, inside the stated box."""
+
+    target_id: int
+    spectrum_id: str
+    atoms_in_box: int
+    n_atoms: int
+    centroid: tuple[float, float, float]
+
+    @property
+    def ok(self) -> bool:
+        return self.atoms_in_box == self.n_atoms
+
+    def describe(self) -> str:
+        where = "inside the box" if self.ok else "OUTSIDE THE BOX"
+        return (
+            f"target {self.target_id} ({self.spectrum_id}): "
+            f"{self.atoms_in_box}/{self.n_atoms} atoms {where}, "
+            f"centroid ({self.centroid[0]:.1f}, {self.centroid[1]:.1f}, {self.centroid[2]:.1f})"
+        )
+
+
+def write_pose(
+    path: Path,
+    guess: Guess,
+    result: DockingResult,
+    pocket: Pocket,
+    n_conformers: int,
+    limits: LigandFilter | None = None,
+    tolerance: float = 0.5,
+) -> PoseCheck:
+    """Write one `poses/target_<n>.sdf` and verify it sits in the box.
+
+    The conformer is rebuilt from the SMILES with the same seed the docking
+    used, so the atom order and the stored pose line up. Coordinates are
+    absolute positions in the PDB's frame: a pose written in any other frame
+    scores nothing, hence the check we return.
+    """
+    # The same settings the docking used, so the conformer this pose refers to
+    # is regenerated identically and the atom order lines up.
+    ligand = prepare_ligand(guess.smiles, n_conformers=n_conformers, limits=limits)
+    block = pose_to_molblock(
+        ligand,
+        result.conformer_index,
+        result.coords,
+        name=f"target_{guess.target_id}_{guess.spectrum_id}",
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(block + "$$$$\n")
+
+    inside = pocket.contains(result.coords, tolerance=tolerance)
+    centroid = result.coords.mean(axis=0)
+    return PoseCheck(
+        target_id=guess.target_id,
+        spectrum_id=guess.spectrum_id,
+        atoms_in_box=int(inside.sum()),
+        n_atoms=int(len(inside)),
+        centroid=(float(centroid[0]), float(centroid[1]), float(centroid[2])),
+    )
+
+
+def sanity_check(guesses: list[Guess], target_ids: list[int]) -> list[str]:
+    """Warnings worth printing before anyone trusts the answers."""
+    warnings: list[str] = []
+
+    rank_one = {g.target_id: g.smiles for g in guesses if g.rank == 1}
+    missing = [t for t in target_ids if t not in rank_one]
+    if missing:
+        warnings.append(f"no rank-1 guess for target(s) {missing}")
+    if len(set(rank_one.values())) == 1 and len(rank_one) > 1:
+        warnings.append(
+            "every target picked the same molecule: the scoring is wrong, not the biology"
+        )
+
+    for target_id in target_ids:
+        for_target = [g for g in guesses if g.target_id == target_id]
+        if len(for_target) > MAX_GUESSES_PER_TARGET:
+            warnings.append(f"target {target_id} has {len(for_target)} guesses and will score zero")
+        elif len(for_target) < MAX_GUESSES_PER_TARGET:
+            warnings.append(
+                f"target {target_id} has only {len(for_target)} guesses; "
+                "the spare slots are free, so this is wasted"
+            )
+
+    top = [g for g in guesses if g.rank == 1]
+    if top and all(g.affinity > -5.0 for g in top):
+        warnings.append(
+            "no rank-1 guess scores better than -5 kcal/mol; the identified set "
+            "may not contain the real binders"
+        )
+    return warnings

@@ -102,4 +102,28 @@ The remaining 25% is judged by hand from the repository and the video, in four e
 
 ## How to reproduce our submission
 
-<!-- Teams: replace this line with your commands. -->
+```bash
+uv sync
+
+# Peaks and metadata off the images  ->  submission_files/spectra.mgf
+uv run biohack-extract                       # see the extract branch
+
+# Spectra to structures               ->  submission_files/structures.csv
+#   (identify step)
+
+# Binders and poses                   ->  submission_files/targets.csv
+#                                         submission_files/poses/target_<n>.sdf
+uv run biohack-bind run
+```
+
+Everything runs offline. `biohack-bind` has no external binaries and makes no
+network calls; grid maps and per-molecule results are cached under `cache/`, so
+a second run is fast and an interrupted one resumes.
+
+Two other commands are worth knowing:
+
+```bash
+uv run biohack-bind prepare   # show what was kept from each PDB, build the grids
+uv run biohack-bind redock    # validate the engine against the bound cofactors
+uv run pytest                 # unit tests; no data/ required
+```
