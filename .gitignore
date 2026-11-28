@@ -16,3 +16,6 @@ outputs/
 .venv/
 __pycache__/
 *.pyc
+
+# macOS directory metadata.
+.DS_Store

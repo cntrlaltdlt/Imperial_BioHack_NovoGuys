@@ -138,6 +138,10 @@ uv run biohack-extract
 
 # Every extracted spectrum -> submission_files/structures.csv:
 uv run biohack-identify
+
+# Those molecules against the five proteins -> submission_files/targets.csv
+# and submission_files/poses/target_<n>.sdf:
+uv run biohack-bind run
 ```
 
 On one machine the same images always give the same MGF, byte for byte, whatever the
@@ -158,8 +162,11 @@ cannot pin, and one label read differently shifts the axis calibration for that 
 | --- | --- | --- | --- |
 | 1. Images to spectra | `uv run biohack-extract` | `data/spectra_images/` | `submission_files/spectra.mgf` |
 | 2. Spectra to molecules | `uv run biohack-identify` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf`, `data/candidates/candidates.csv` | `submission_files/structures.csv` |
+| 3. Molecules to binders | `uv run biohack-bind run` | `submission_files/structures.csv`, `data/proteins/` | `submission_files/targets.csv`, `submission_files/poses/` |
 | Validation of stage 1 | `uv run biohack-validate` | `data/ms_database/library.mgf` | `docs/validation.md` |
 | Check of stage 2 | `uv run biohack-identify --evaluate` | `data/ms_database/library.mgf` | accuracy on held-out library spectra, printed |
+| Check of stage 3 | `uv run biohack-bind redock` | `data/proteins/` | the engine re-docking known cofactors, printed |
+| Accuracy of stage 1 | `uv run biohack-audit` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf` | peak accuracy against confident library matches, printed |
 
 **1. Images to spectra** (`src/biohack/extract/`). For each image: find the axes and split
 stacked figures into panels (`0578a`, `0578b`, ...); read the tick numbers to map pixel
@@ -175,6 +182,20 @@ short, since the largest images are over 20 megapixels).
 against the reference library first. When no library spectrum matches convincingly, the
 structures in `data/candidates/` are tried instead, by predicting their fragments. The
 library index is built on the first run and cached afterwards.
+
+**3. Molecules to binders** (`src/biohack/bind/`). Each identified molecule is docked into
+each of the five binding pockets given in `data/proteins/pockets.csv`, and the best
+scoring spectrum for each protein becomes that protein's answer. The docking engine is
+our own, so there is no external binary to install and the stage runs anywhere the rest
+of the pipeline does. Grid maps and per-molecule results are cached under `cache/`, so a
+second run is fast and an interrupted one resumes where it stopped. Design notes are in
+[docs/docking_design.md](docs/docking_design.md).
+
+```bash
+uv run biohack-bind prepare   # show what was kept from each PDB, build the grids
+uv run biohack-bind redock    # check the engine by re-docking the bound cofactors
+uv run pytest                 # unit tests; needs no data/
+```
 
 **Validation** (`src/biohack/validate/`). The challenge images have no answers, so this
 renders figures of its own from library spectra, in the same plot styles, runs stage 1 on
