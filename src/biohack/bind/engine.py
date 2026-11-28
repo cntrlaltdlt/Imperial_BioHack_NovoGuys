@@ -184,6 +184,14 @@ def _read_grid_cache(path: Path, pocket: Pocket) -> GridMaps | None:
     expected_origin = pocket.centre - (counts - 1) * grids.spacing / 2.0
     if not np.allclose(grids.origin, expected_origin, atol=1e-6):
         return None
+
+    # A cache written before a typing rule changed covers too few atom types,
+    # and the shortfall does not show up here: it surfaces later as a KeyError
+    # inside a worker, one molecule at a time, long after the run looks
+    # healthy. Too few types is as good a reason to rebuild as an unreadable
+    # file, and cheaper than asking everyone to clear their cache by hand.
+    if not set(canonical_type_keys()).issubset(grids.type_index):
+        return None
     return grids
 
 
