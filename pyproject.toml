@@ -9,11 +9,13 @@ dependencies = [
     "opencv-python-headless>=5.1.0.95",
     "pillow>=13.0.0",
     "pytesseract>=0.3.13",
+    "rdkit>=2026.9.2",
     "scipy>=1.17.1",
 ]
 
 [project.scripts]
 biohack-extract = "biohack.extract.cli:main"
+biohack-identify = "biohack.identify.cli:main"
 
 [build-system]
 requires = ["hatchling"]
