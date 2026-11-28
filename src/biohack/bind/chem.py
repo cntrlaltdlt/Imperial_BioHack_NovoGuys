@@ -71,28 +71,62 @@ def is_scored_element(element: str) -> bool:
     return key in XS_RADII or key in METALS
 
 
+# Which (hydrophobic, donor, acceptor) combinations each dockable element's
+# typing rules in `biohack.bind.ligand` can actually produce. Listing them per
+# element, rather than writing the finished keys out by hand, keeps this in step
+# with those rules. The hand-written list this replaced was missing the two
+# nitrogen types that carry no free lone pair — an amide or sulfonamide
+# nitrogen, a protonated amine, an N-substituted pyrrole — which is most
+# molecules, and each one was skipped rather than docked.
+_LIGAND_FLAGS: dict[str, tuple[tuple[bool, bool, bool], ...]] = {
+    # Carbon is hydrophobic unless it is bonded to nitrogen or oxygen.
+    "C": ((True, False, False), (False, False, False)),
+    # Halogens are always hydrophobic and never hydrogen bond.
+    "F": ((True, False, False),),
+    "CL": ((True, False, False),),
+    "BR": ((True, False, False),),
+    "I": ((True, False, False),),
+    # Nitrogen donates when it carries a hydrogen and accepts when its lone pair
+    # is free. The two are independent, so all four combinations occur.
+    "N": (
+        (False, False, False),
+        (False, False, True),
+        (False, True, False),
+        (False, True, True),
+    ),
+    # Oxygen always has a lone pair to spare, with or without a hydrogen.
+    "O": ((False, False, True), (False, True, True)),
+    # Sulfur and phosphorus are polar in Vina's typing: neither hydrophobic nor
+    # hydrogen bonding.
+    "S": ((False, False, False),),
+    "P": ((False, False, False),),
+}
+
+
 def canonical_type_keys() -> list[tuple[float, bool, bool, bool]]:
     """Every ligand atom type our typing rules can produce.
 
-    Grid maps are built per ligand atom type, so fixing the set up front — all
-    twelve of them — means a target's maps are computed once and reused for
-    every molecule, instead of being rebuilt whenever a new element turns up.
-    The cost of the two or three types that go unused is a few megabytes.
+    Grid maps are built per ligand atom type, so fixing the set up front means a
+    target's maps are computed once and reused for every molecule, instead of
+    being rebuilt whenever a new element turns up. The cost of a type that goes
+    unused is a few megabytes; the cost of one that is missing is the whole
+    molecule, because `GridMaps.indices_for` raises and the caller skips it. The
+    set therefore has to be exhaustive rather than merely typical, which is what
+    `_LIGAND_FLAGS` is for.
+
+    Metals are absent deliberately. They are typed and scored as *receptor*
+    atoms, but `biohack.bind.ligand.DOCKABLE_ELEMENTS` rejects a molecule
+    containing one before it is ever typed, so no ligand atom reaches the metal
+    radius.
     """
-    return [
-        (1.9, True, False, False),  # C, hydrophobic
-        (1.9, False, False, False),  # C, bonded to N or O
-        (1.8, False, False, True),  # N, acceptor only
-        (1.8, False, True, True),  # N with a hydrogen
-        (1.7, False, False, True),  # O, acceptor only
-        (1.7, False, True, True),  # O with a hydrogen
-        (2.0, False, False, False),  # S
-        (2.1, False, False, False),  # P
-        (1.5, True, False, False),  # F
-        (1.8, True, False, False),  # Cl
-        (2.0, True, False, False),  # Br
-        (2.2, True, False, False),  # I
-    ]
+    keys: list[tuple[float, bool, bool, bool]] = []
+    for element, combinations in _LIGAND_FLAGS.items():
+        radius = XS_RADII[element]
+        for hydrophobic, donor, acceptor in combinations:
+            key = (radius, hydrophobic, donor, acceptor)
+            if key not in keys:  # two elements may share a radius and flags
+                keys.append(key)
+    return keys
 
 
 @dataclass(frozen=True)
