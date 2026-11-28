@@ -102,28 +102,115 @@ The remaining 25% is judged by hand from the repository and the video, in four e
 
 ## How to reproduce our submission
 
+### Setup
+
+Three things are needed: [uv](https://docs.astral.sh/uv/), the challenge data, and
+Tesseract. Tesseract is the local OCR program that reads the numbers off each figure. It
+is a system program, not a Python package, so `uv sync` cannot install it.
+
 ```bash
+# 1. Tesseract 5 (we used 5.4.0). Pick the line for your system.
+winget install UB-Mannheim.TesseractOCR      # Windows
+brew install tesseract                       # macOS
+sudo apt-get install tesseract-ocr           # Debian / Ubuntu
+
+# 2. The data: copy the template's data/ folder into the repository root, so that
+#    data/spectra_images/ and data/ms_database/library.mgf exist.
+
+# 3. The Python environment, exactly as locked in uv.lock.
 uv sync
+```
 
-# Peaks and metadata off the images  ->  submission_files/spectra.mgf
-uv run biohack-extract                       # see the extract branch
+The extractor looks for `tesseract` on `PATH`, then in the default install folders. If
+yours is somewhere else, set `TESSERACT_CMD` to its full path. Every command stops with
+a clear message if Tesseract cannot be found.
 
-# Spectra to structures               ->  submission_files/structures.csv
-#   (identify step)
+### Reproduce
 
-# Binders and poses                   ->  submission_files/targets.csv
-#                                         submission_files/poses/target_<n>.sdf
+Run everything from the repository root. Nothing uses the network.
+
+```bash
+# A few images, to check the pipeline works (a few seconds each):
+uv run biohack-extract data/spectra_images/0001.png data/spectra_images/0002.jpg --output outputs/check.mgf
+
+# Every image -> submission_files/spectra.mgf (under half an hour with 8 workers on a laptop):
+uv run biohack-extract
+
+# Every extracted spectrum -> submission_files/structures.csv:
+uv run biohack-identify
+
+# Those molecules against the five proteins -> submission_files/targets.csv
+# and submission_files/poses/target_<n>.sdf:
 uv run biohack-bind run
 ```
 
-Everything runs offline. `biohack-bind` has no external binaries and makes no
-network calls; grid maps and per-molecule results are cached under `cache/`, so
-a second run is fast and an interrupted one resumes.
+On one machine the same images always give the same MGF, byte for byte, whatever the
+number of worker processes. To compare a few spectra with our submission, extract them as
+in the first command and compare the blocks with the same `TITLE=` in
+`submission_files/spectra.mgf`.
 
-Two other commands are worth knowing:
+Between machines expect small differences, not an exact match. We re-ran the whole image
+set on a second machine (Windows, Tesseract 5.4.0) and compared it with the submitted
+file: 1,673 of 2,000 spectra were identical and 96.1% of the submitted peaks were
+reproduced within 0.01 Da. Most of the rest are unlabelled peaks whose mass moved by less
+than 0.1 Da. The likely cause is the OCR build: Tesseract is the one dependency `uv.lock`
+cannot pin, and one label read differently shifts the axis calibration for that figure.
+
+### What each stage does
+
+| Stage | Command | Reads | Writes |
+| --- | --- | --- | --- |
+| 1. Images to spectra | `uv run biohack-extract` | `data/spectra_images/` | `submission_files/spectra.mgf` |
+| 2. Spectra to molecules | `uv run biohack-identify` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf`, `data/candidates/candidates.csv` | `submission_files/structures.csv` |
+| 3. Molecules to binders | `uv run biohack-bind run` | `submission_files/structures.csv`, `data/proteins/` | `submission_files/targets.csv`, `submission_files/poses/` |
+| Validation of stage 1 | `uv run biohack-validate` | `data/ms_database/library.mgf` | `docs/validation.md` |
+| Check of stage 2 | `uv run biohack-identify --evaluate` | `data/ms_database/library.mgf` | accuracy on held-out library spectra, printed |
+| Check of stage 3 | `uv run biohack-bind redock` | `data/proteins/` | the engine re-docking known cofactors, printed |
+| Accuracy of stage 1 | `uv run biohack-audit` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf` | peak accuracy against confident library matches, printed |
+
+**1. Images to spectra** (`src/biohack/extract/`). For each image: find the axes and split
+stacked figures into panels (`0578a`, `0578b`, ...); read the tick numbers to map pixel
+columns to m/z; find the sticks and measure their heights; read the peak labels by OCR and
+give each labelled stick the mass printed on its label; parse the header text into MGF
+fields, writing only the fields the figure prints. Design notes are in
+[docs/image_survey.md](docs/image_survey.md).
+
+Options: `--image-dir`, `--output`, `--workers` (default: up to 8; lower it if memory is
+short, since the largest images are over 20 megapixels).
+
+**2. Spectra to molecules** (`src/biohack/identify/`). Each extracted spectrum is searched
+against the reference library first. When no library spectrum matches convincingly, the
+structures in `data/candidates/` are tried instead, by predicting their fragments. The
+library index is built on the first run and cached afterwards.
+
+**3. Molecules to binders** (`src/biohack/bind/`). Each identified molecule is docked into
+each of the five binding pockets given in `data/proteins/pockets.csv`, and the best
+scoring spectrum for each protein becomes that protein's answer. The docking engine is
+our own, so there is no external binary to install and the stage runs anywhere the rest
+of the pipeline does. Grid maps and per-molecule results are cached under `cache/`, so a
+second run is fast and an interrupted one resumes where it stopped. Design notes are in
+[docs/docking_design.md](docs/docking_design.md).
 
 ```bash
 uv run biohack-bind prepare   # show what was kept from each PDB, build the grids
-uv run biohack-bind redock    # validate the engine against the bound cofactors
-uv run pytest                 # unit tests; no data/ required
+uv run biohack-bind redock    # check the engine by re-docking the bound cofactors
+uv run pytest                 # unit tests; needs no data/
 ```
+
+**Validation** (`src/biohack/validate/`). The challenge images have no answers, so this
+renders figures of its own from library spectra, in the same plot styles, runs stage 1 on
+them and scores the result against what was drawn. Results and method are in
+[docs/validation.md](docs/validation.md). The command regenerates that
+file; the figures it renders go to `cache/validation/`, which git ignores.
+
+```bash
+uv run biohack-validate                # the full report (400 figures)
+uv run biohack-validate --figures 40   # a quick check
+```
+
+### Keeping the data out of the repository
+
+`data/`, `cache/` and `outputs/` are ignored by git and must stay that way: the images and
+anything derived from them are third-party data (see [LICENCE.md](LICENCE.md)). The only
+figures used in this repository's documents are the invented ones in
+`submission_files/example_submission_files/example_spectra/`.

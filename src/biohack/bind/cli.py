@@ -128,6 +128,7 @@ def _config_from_args(args: argparse.Namespace) -> DockingConfig:
         keep_waters=args.keep_waters,
         search=SearchSettings(
             n_steps=args.steps,
+            steps_per_heavy_atom=args.steps_per_heavy_atom,
             n_refine=args.refine,
             soft_repulsion=args.soft_repulsion,
             seed=args.seed,
@@ -336,13 +337,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--steps", type=int, default=24, help="Monte Carlo steps per conformer"
     )
     common.add_argument(
-        "--refine", type=int, default=3, help="placements refined per molecule; 0 disables"
+        "--steps-per-heavy-atom",
+        type=float,
+        default=SearchSettings.steps_per_heavy_atom,
+        help="step budget per heavy atom; the real budget is the larger of this and --steps",
+    )
+    common.add_argument(
+        "--refine",
+        type=int,
+        default=SearchSettings.n_refine,
+        help="rigid placements carried into the flexible stage (0 skips it)",
     )
     common.add_argument(
         "--soft-repulsion",
         type=float,
-        default=0.25,
-        help="steric wall weight during placement; 1.0 disables softening",
+        default=SearchSettings.soft_repulsion,
+        help="steric wall weight during placement; 1.0 disables the softening",
     )
     common.add_argument("--seed", type=int, default=20261129, help="random seed")
     common.add_argument(

@@ -164,37 +164,51 @@ cofactors already bound in two of the PDB files. We remove one, dock it back,
 and measure the symmetry-corrected RMSD from where crystallography put it.
 `biohack-bind redock` runs this.
 
-| case | heavy atoms | torsions | rigid | full |
-| --- | --- | --- | --- | --- |
-| NDP (NADPH) in target 1 | 48 | 13 | **0.15 Å** | 9.1 Å |
-| HH2 in target 2 | 22 | 5 | **0.20 Å** | 7.0 Å |
+Rigid mode starts from the crystal conformer and searches only where to put it,
+so it tests the scoring function and the placement search. Full mode throws the
+crystal geometry away and rebuilds from SMILES, exactly as a real run does.
 
-**Rigid mode** starts from the crystal conformer and searches only where to put
-it, so it tests the scoring function and the placement search. Both cofactors
-come back on top of themselves. That is the result that says the energy
-landscape and the optimiser are right, and it is the reason to trust a pose
-this engine produces at all.
+Measured on this machine (`uv run biohack-bind redock`, seed 20261129):
 
-**Full mode** throws the crystal geometry away and rebuilds from SMILES, as a
-real run does. Both cases fail it, and it is worth being precise about why,
-because "the search is not good enough" would be the wrong lesson.
+| Cofactor | Target | Heavy atoms | Torsions | Mode | RMSD | Score |
+| --- | --- | --- | --- | --- | --- | --- |
+| NDP (NADPH) | 1 | 48 | 13 | rigid | **0.15 Å** | −15.29 |
+| NDP (NADPH) | 1 | 48 | 13 | full | 9.1 Å | −11.83 |
+| HH2 | 2 | 22 | 5 | rigid | **0.20 Å** | −11.89 |
+| HH2 | 2 | 22 | 5 | full | 7.0 Å | −9.62 |
+
+An earlier revision of this note reported 0.33 Å and a *positive* score of
++4.92, and read the latter as a receptor-preparation problem. It was not. It
+was a defect: the placement stage scored against a softened steric wall and
+nothing re-minimised the result at full strength unless the molecule had a
+rotatable bond, so a clash was being reported as an answer. Both numbers above
+are from the fixed code.
+
+**Rigid mode** passes on both cofactors. That is the result that says the
+energy landscape and the optimiser are right, and it is the reason to trust a
+pose this engine produces at all.
+
+**Full mode** fails on both, and it is worth being precise about why, because
+"the search is not good enough" would be the wrong lesson.
 
 For HH2 we traced it. The conformer generator is not the problem: its best
 conformer is 1.05 Å from the bound shape. The search is not the problem either.
-Place that conformer in the crystal pose and refine it, and it settles at
-−11.3 while *staying* at 1.1 Å — the right answer is reachable and the
-optimiser reaches it. But the pose the search prefers, 7 Å away, scores −12.6.
-The scoring function simply likes the wrong site about 1.3 kcal/mol more than
-the right one. No amount of searching fixes being told the wrong thing, and we
+Place that conformer in the crystal pose and refine it, and it settles at −11.3
+while *staying* at 1.1 Å — the right answer is reachable and the optimiser
+reaches it. But the pose the search prefers, 7 Å away, scores −12.6. The
+scoring function simply likes the wrong site about 1.3 kcal/mol more than the
+right one. No amount of searching fixes being told the wrong thing, and we
 stopped tuning the search once we could show that.
 
-This is a known characteristic of empirical scoring functions on large, floppy,
+That is a known characteristic of empirical scoring functions on large, floppy,
 highly polar ligands in solvent-exposed sites, which is exactly what both of
 these are. They are the worst case for this method and well outside what we
 actually have to dock: the candidate set tops out at 13 torsions with a median
-of 5, and at 48 heavy atoms with a median of 22. We would rather report that
-plainly than quote a number from the one configuration that happened to land
-near the right site.
+of 5, and at 48 heavy atoms with a median of 22. So these numbers are a floor
+rather than an expectation. They are also the only honest evidence we have, and
+what they support most strongly is ranking molecules against each other — which
+is what `targets.csv` needs — rather than every submitted pose being close to
+the truth.
 
 ## Known weaknesses
 
