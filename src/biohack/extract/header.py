@@ -9,9 +9,15 @@ from __future__ import annotations
 import re
 
 _NUMBER = r"(\d+(?:\.\d+)?)"
-# Bounds that separate a misread oxygen from a genuine atom count.
+# Bounds that separate a misread oxygen from a genuine atom count. They are
+# per element because the chemistry differs: a sugar can carry as much
+# oxygen as carbon, while a molecule of this size holding twenty nitrogens
+# does not occur. Each is a ceiling on what a small molecule plausibly has,
+# not on what is possible in principle.
 _MAX_CARBONS = 300
-_MIN_HETEROATOM_ALLOWANCE = 12
+# element -> (share of the carbon count allowed, floor for small molecules)
+_HETEROATOM_LIMITS = {"O": (1.0, 12), "N": (0.5, 8)}
+_DEFAULT_HETEROATOM_LIMIT = (0.4, 8)
 _ELEMENTS = {
     "C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Na", "K", "Si", "B", "Se",
 }
@@ -162,12 +168,15 @@ def _is_possible(pairs: list[tuple[str, int]]) -> bool:
     # room for hydrogens on nitrogen and the like; 4n+4 is generous.
     if counts.get("H", 0) > 4 * carbons + 4:
         return False
-    # Heteroatoms are outnumbered by carbon in anything organic. The floor
-    # keeps small halogenated molecules such as CHCl3 legal.
-    allowed = max(carbons, _MIN_HETEROATOM_ALLOWANCE)
-    return all(
-        count <= allowed for element, count in counts.items() if element not in ("C", "H")
-    )
+    # Heteroatoms are outnumbered by carbon in anything organic. The floors
+    # keep small halogenated molecules such as CHCl3 legal.
+    for element, count in counts.items():
+        if element in ("C", "H"):
+            continue
+        share, floor = _HETEROATOM_LIMITS.get(element, _DEFAULT_HETEROATOM_LIMIT)
+        if count > max(share * carbons, floor):
+            return False
+    return True
 
 
 def _hill_formula(parsed: list[tuple[str, int]]) -> str | None:
