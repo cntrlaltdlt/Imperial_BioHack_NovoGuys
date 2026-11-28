@@ -10,7 +10,11 @@ leader lines run between them, and some labels are rotated by 90 degrees.
 
 from __future__ import annotations
 
+import os
+import shutil
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -23,6 +27,47 @@ TEXT_INK = 0.5
 # Snippets are scaled so their text is about this tall before OCR.
 OCR_TEXT_HEIGHT = 44
 NUMERIC_CHARACTERS = "0123456789."
+# Where installers put Tesseract without adding it to PATH.
+_TESSERACT_LOCATIONS = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    "/opt/homebrew/bin/tesseract",
+    "/usr/local/bin/tesseract",
+)
+
+
+def _locate_tesseract() -> None:
+    """Point pytesseract at the Tesseract program.
+
+    Tesseract is a system program, not a Python package, so `uv sync` cannot
+    install it. `TESSERACT_CMD` overrides the search; otherwise PATH is used,
+    then the usual install locations.
+    """
+    override = os.environ.get("TESSERACT_CMD")
+    if override:
+        pytesseract.pytesseract.tesseract_cmd = override
+    elif shutil.which("tesseract") is None:
+        for location in _TESSERACT_LOCATIONS:
+            if Path(location).exists():
+                pytesseract.pytesseract.tesseract_cmd = location
+                break
+
+
+_locate_tesseract()  # at import, so worker processes are configured too
+
+
+def require_tesseract() -> None:
+    """Stop with instructions if Tesseract is missing.
+
+    Without this check every image would fail one by one and the run would
+    end by writing an MGF of empty spectra.
+    """
+    try:
+        pytesseract.get_tesseract_version()
+    except pytesseract.TesseractNotFoundError:
+        sys.exit(
+            "Tesseract OCR was not found. Install it (see README.md, 'Setup') "
+            "or set TESSERACT_CMD to the full path of the tesseract program."
+        )
 
 
 @dataclass(frozen=True)

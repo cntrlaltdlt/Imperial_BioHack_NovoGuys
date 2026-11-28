@@ -102,4 +102,87 @@ The remaining 25% is judged by hand from the repository and the video, in four e
 
 ## How to reproduce our submission
 
-<!-- Teams: replace this line with your commands. -->
+### Setup
+
+Three things are needed: [uv](https://docs.astral.sh/uv/), the challenge data, and
+Tesseract. Tesseract is the local OCR program that reads the numbers off each figure. It
+is a system program, not a Python package, so `uv sync` cannot install it.
+
+```bash
+# 1. Tesseract 5 (we used 5.4.0). Pick the line for your system.
+winget install UB-Mannheim.TesseractOCR      # Windows
+brew install tesseract                       # macOS
+sudo apt-get install tesseract-ocr           # Debian / Ubuntu
+
+# 2. The data: copy the template's data/ folder into the repository root, so that
+#    data/spectra_images/ and data/ms_database/library.mgf exist.
+
+# 3. The Python environment, exactly as locked in uv.lock.
+uv sync
+```
+
+The extractor looks for `tesseract` on `PATH`, then in the default install folders. If
+yours is somewhere else, set `TESSERACT_CMD` to its full path. Every command stops with
+a clear message if Tesseract cannot be found.
+
+### Reproduce
+
+Run everything from the repository root. Nothing uses the network.
+
+```bash
+# A few images, to check the pipeline works (a few seconds each):
+uv run biohack-extract data/spectra_images/0001.png data/spectra_images/0002.jpg --output outputs/check.mgf
+
+# Every image -> submission_files/spectra.mgf:
+uv run biohack-extract
+
+# Every extracted spectrum -> submission_files/structures.csv:
+uv run biohack-identify
+```
+
+The same images always give the same MGF, byte for byte, whatever the number of worker
+processes. To compare a few spectra with our submission, extract them as in the first
+command and compare the blocks with the same `TITLE=` in `submission_files/spectra.mgf`.
+A different Tesseract version can change individual label readings.
+
+### What each stage does
+
+| Stage | Command | Reads | Writes |
+| --- | --- | --- | --- |
+| 1. Images to spectra | `uv run biohack-extract` | `data/spectra_images/` | `submission_files/spectra.mgf` |
+| 2. Spectra to molecules | `uv run biohack-identify` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf`, `data/candidates/candidates.csv` | `submission_files/structures.csv` |
+| Validation of stage 1 | `uv run biohack-validate` | `data/ms_database/library.mgf` | `docs/validation.md` |
+| Check of stage 2 | `uv run biohack-identify --evaluate` | `data/ms_database/library.mgf` | accuracy on held-out library spectra, printed |
+
+**1. Images to spectra** (`src/biohack/extract/`). For each image: find the axes and split
+stacked figures into panels (`0578a`, `0578b`, ...); read the tick numbers to map pixel
+columns to m/z; find the sticks and measure their heights; read the peak labels by OCR and
+give each labelled stick the mass printed on its label; parse the header text into MGF
+fields, writing only the fields the figure prints. Design notes are in
+[docs/image_survey.md](docs/image_survey.md).
+
+Options: `--image-dir`, `--output`, `--workers` (default: up to 8; lower it if memory is
+short, since the largest images are over 20 megapixels).
+
+**2. Spectra to molecules** (`src/biohack/identify/`). Each extracted spectrum is searched
+against the reference library first. When no library spectrum matches convincingly, the
+structures in `data/candidates/` are tried instead, by predicting their fragments. The
+library index is built on the first run and cached afterwards.
+
+**Validation** (`src/biohack/validate/`). The challenge images have no answers, so this
+renders figures of its own from library spectra, in the same plot styles, runs stage 1 on
+them and scores the result against what was drawn. Results and method are in
+[docs/validation.md](docs/validation.md). The command regenerates that
+file; the figures it renders go to `cache/validation/`, which git ignores.
+
+```bash
+uv run biohack-validate                # the full report (400 figures)
+uv run biohack-validate --figures 40   # a quick check
+```
+
+### Keeping the data out of the repository
+
+`data/`, `cache/` and `outputs/` are ignored by git and must stay that way: the images and
+anything derived from them are third-party data (see [LICENCE.md](LICENCE.md)). The only
+figures used in this repository's documents are the invented ones in
+`submission_files/example_submission_files/example_spectra/`.
