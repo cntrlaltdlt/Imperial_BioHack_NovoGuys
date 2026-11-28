@@ -23,7 +23,14 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from biohack.bind.chem import AtomTable, HALOGENS, METALS, is_scored_element, xs_radius
+from biohack.bind.chem import (
+    XS_RADII,
+    AtomTable,
+    HALOGENS,
+    METALS,
+    is_scored_element,
+    xs_radius,
+)
 
 # Solvent and crystallisation additives. These sit in the density because of how
 # the crystal was grown, not because they belong to the protein, so docking
@@ -52,6 +59,19 @@ _AMINO_ACIDS: frozenset[str] = frozenset(
 _HYDROXYL_ATOMS: frozenset[tuple[str, str]] = frozenset(
     {("SER", "OG"), ("THR", "OG1"), ("TYR", "OH")}
 )
+
+# Protein nitrogens that have a lone pair free to accept a hydrogen bond. Only
+# the histidine ring nitrogens do: the backbone nitrogen is an amide, lysine and
+# arginine are protonated, asparagine, glutamine and tryptophan are amide or
+# pyrrole-like. Treating every nitrogen as an acceptor awards the heaviest term
+# in the scoring function to contacts that would not make a hydrogen bond.
+_ACCEPTING_PROTEIN_NITROGENS: frozenset[tuple[str, str]] = frozenset(
+    {("HIS", "ND1"), ("HIS", "NE2"), ("HID", "NE2"), ("HIE", "ND1")}
+)
+
+# Proline's backbone nitrogen carries no hydrogen and is a tertiary amide, so it
+# neither donates nor accepts.
+_PROLINE = frozenset({"PRO"})
 
 # Longest distance we will call a bond when looking for a carbon's neighbours.
 _BOND_CUTOFF = 1.85
@@ -92,12 +112,28 @@ def _element_of(line: str, atom_name: str) -> str:
     element = line[76:78].strip()
     if element:
         return element.upper()
-    # Atom names like "CA  " (alpha carbon) vs " CA " would be ambiguous from the
-    # name alone, but the leading space tells us the element is one letter.
-    raw = line[12:16]
-    if raw[0] != " " and atom_name[:2].upper() in METALS:
-        return atom_name[:2].upper()
-    return atom_name.lstrip("0123456789")[:1].upper()
+
+    # No element column, so the element has to come from the atom name, and
+    # that is genuinely ambiguous: "CA" is a calcium ion or an alpha carbon
+    # depending on the file. Two rules settle it without guessing.
+    stripped = atom_name.lstrip("0123456789")
+    two = stripped[:2].upper()
+
+    # A monoatomic ion is conventionally given a residue name equal to its
+    # element, which is the one unambiguous signal available here.
+    residue = line[17:20].strip().upper()
+    if two and residue == two and (two in METALS or two in XS_RADII):
+        return two
+
+    # Otherwise prefer the one-letter reading, which is right for every protein
+    # atom. Only fall back to two letters for a symbol that cannot be a protein
+    # atom anyway.
+    one = stripped[:1].upper()
+    if one in XS_RADII:
+        return one
+    if two in METALS or two in XS_RADII:
+        return two
+    return one
 
 
 def parse_pdb(path: Path, keep_waters: bool = False) -> list[_RawAtom]:
@@ -164,11 +200,22 @@ def _type_atoms(raw: list[_RawAtom]) -> AtomTable:
         elif element in HALOGENS:
             hydrophobic[index] = True
         elif element == "N":
-            # Almost every nitrogen in a protein carries a hydrogen (backbone
-            # amide, Lys, Arg, Asn, Gln, Trp) and all of them can accept, so we
-            # mark both rather than guess tautomers.
-            donor[index] = True
-            acceptor[index] = True
+            if atom.is_hetero:
+                # Cofactors come with no bond orders, so we cannot tell an amide
+                # from a pyridine here and fall back to marking both. They are a
+                # small minority of receptor atoms.
+                donor[index] = True
+                acceptor[index] = True
+            else:
+                # Almost every protein nitrogen carries a hydrogen; the backbone
+                # nitrogen of proline is the exception.
+                donor[index] = not (
+                    atom.residue in _PROLINE and atom.atom_name == "N"
+                )
+                acceptor[index] = (
+                    atom.residue,
+                    atom.atom_name,
+                ) in _ACCEPTING_PROTEIN_NITROGENS
         elif element == "O":
             acceptor[index] = True
             if (atom.residue, atom.atom_name) in _HYDROXYL_ATOMS:

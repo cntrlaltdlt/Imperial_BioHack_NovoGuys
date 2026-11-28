@@ -6,11 +6,18 @@ left out of the result, never guessed.
 
 from __future__ import annotations
 
-import itertools
 import re
 
 _NUMBER = r"(\d+(?:\.\d+)?)"
-_FORMULA = re.compile(r"^(?:[A-Z][a-z]?\d*){2,}$")
+# Bounds that separate a misread oxygen from a genuine atom count. They are
+# per element because the chemistry differs: a sugar can carry as much
+# oxygen as carbon, while a molecule of this size holding twenty nitrogens
+# does not occur. Each is a ceiling on what a small molecule plausibly has,
+# not on what is possible in principle.
+_MAX_CARBONS = 300
+# element -> (share of the carbon count allowed, floor for small molecules)
+_HETEROATOM_LIMITS = {"O": (1.0, 12), "N": (0.5, 8)}
+_DEFAULT_HETEROATOM_LIMIT = (0.4, 8)
 _ELEMENTS = {
     "C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Na", "K", "Si", "B", "Se",
 }
@@ -57,62 +64,133 @@ def parse_header(texts: list[str]) -> dict[str, str]:
         fields["SCANS"] = match.group(1)
 
     for text in texts:
-        formula = read_formula(text.strip())
-        if formula:
-            fields["FORMULA"] = formula
+        repaired = repair_formula(text.strip())
+        if repaired is not None:
+            fields["FORMULA"] = repaired
             break
     return fields
 
 
-def read_formula(token: str) -> str | None:
-    """Return the molecular formula a text token shows, or None.
-
-    OCR cannot tell the letter O from the digit 0, and in a formula both are
-    common: "C8H8O3" comes back as "C8H803". So every O and 0 in the token
-    is tried both ways, and the reading kept is the one that is a possible
-    molecule. That is nearly always unique, because the wrong readings need
-    far more hydrogens than the carbons could hold (H803) or name an element
-    twice. Among several possible readings the one closest to the OCR text
-    wins.
-    """
-    if not 3 <= len(token) <= 40:
-        return None
-    positions = [i for i, character in enumerate(token) if character in "O0"]
-    if len(positions) > 10:
-        return None
-    best = None
-    for choice in itertools.product("O0", repeat=len(positions)):
-        characters = list(token)
-        for position, character in zip(positions, choice):
-            characters[position] = character
-        reading = "".join(characters)
-        if not _plausible_formula(reading):
-            continue
-        changes = sum(a != b for a, b in zip(reading, token))
-        if best is None or changes < best[0]:
-            best = (changes, reading)
-    return best[1] if best else None
-
-
-def _plausible_formula(token: str) -> bool:
-    """True for a formula that could be a real molecule."""
-    if not is_formula(token):
-        return False
-    counts: dict[str, int] = {}
-    for element, digits in re.findall(r"([A-Z][a-z]?)(\d*)", token):
-        if element in counts or digits.startswith("0"):
-            return False  # an element named twice, or a count like "08"
-        counts[element] = int(digits or 1)
-    # A molecule cannot hold more hydrogens than its skeleton has free
-    # valences: 2C + 2 for a saturated chain, one more per N or P.
-    carbons = counts.get("C", 0)
-    limit = 2 * carbons + counts.get("N", 0) + counts.get("P", 0) + counts.get("Si", 0) * 2 + 3
-    return counts.get("H", 0) <= limit and all(count <= 200 for count in counts.values())
-
-
 def is_formula(token: str) -> bool:
     """True for a molecular formula such as C21H24N2O5."""
-    if not _FORMULA.match(token) or not any(character.isdigit() for character in token):
+    return repair_formula(token) is not None
+
+
+def repair_formula(token: str) -> str | None:
+    """Return the formula a token shows, correcting OCR, or None.
+
+    OCR reads the letter O in a formula as a zero far more often than not:
+    `C47H84O6` comes back as `C47H8406`, and on our own figures 283 of 373
+    formulas were mangled this way. The digits are right, so the reading
+    can be recovered rather than thrown away.
+
+    Which zeros were really an O is decided by Hill notation, the
+    convention every formula here is written in: carbon first, then
+    hydrogen, then the other elements alphabetically. Readings also have to
+    be chemically possible, which is what rules out the lazy alternative of
+    reading every digit as a digit: `C10H1204` is Hill-ordered, but 1204
+    hydrogens on ten carbons is not a molecule. Usually one reading
+    survives both tests. Where more than one does, the token is ambiguous
+    and nothing is reported.
+    """
+    token = token.strip()
+    if not token or not token[0].isupper():
+        return None
+    readings = {
+        formula
+        for parsed in _readings(token)
+        if (formula := _hill_formula(parsed)) is not None
+    }
+    return readings.pop() if len(readings) == 1 else None
+
+
+def _readings(token: str) -> list[list[tuple[str, int]]]:
+    """Every way to read a token as (element, count) pairs.
+
+    A zero inside a digit run may be a digit or a misread O, so the run is
+    split both ways and the alternatives are followed.
+    """
+    results: list[list[tuple[str, int]]] = []
+
+    def walk(position: int, parsed: list[tuple[str, int]]) -> None:
+        if len(results) > 64:  # a pathological token is not worth exploring
+            return
+        if position == len(token):
+            if parsed:
+                results.append(parsed)
+            return
+
+        element = _element_at(token, position)
+        if element is None:
+            return
+        position += len(element)
+
+        digits = ""
+        while position + len(digits) < len(token) and token[position + len(digits)].isdigit():
+            digits += token[position + len(digits)]
+
+        # The count may stop before any zero in the run, with that zero
+        # starting the next element instead.
+        for taken in range(len(digits) + 1):
+            if taken and digits[0] == "0":
+                break  # a count never starts with zero
+            if taken < len(digits) and digits[taken] != "0":
+                continue  # only a zero can begin the next element
+            count = int(digits[:taken]) if taken else 1
+            walk(position + taken, parsed + [(element, count)])
+
+    walk(0, [])
+    return results
+
+
+def _element_at(token: str, position: int) -> str | None:
+    """The element symbol starting at `position`, reading a 0 as oxygen."""
+    if token[position] == "0":
+        return "0"  # stands for O; translated when the formula is assembled
+    for length in (2, 1):
+        symbol = token[position : position + length]
+        if len(symbol) == length and symbol in _ELEMENTS:
+            return symbol
+    return None
+
+
+def _is_possible(pairs: list[tuple[str, int]]) -> bool:
+    """Reject atom counts no molecule could have.
+
+    Only the hydrogen bound does real work here: it is what distinguishes a
+    misread oxygen from an impossibly long hydrogen count.
+    """
+    counts = dict(pairs)
+    carbons = counts.get("C", 0)
+    if carbons > _MAX_CARBONS:
         return False
-    elements = re.findall(r"[A-Z][a-z]?", token)
-    return "C" in elements and all(element in _ELEMENTS for element in elements)
+    # A saturated molecule has at most 2n+2 hydrogens on n carbons, plus
+    # room for hydrogens on nitrogen and the like; 4n+4 is generous.
+    if counts.get("H", 0) > 4 * carbons + 4:
+        return False
+    # Heteroatoms are outnumbered by carbon in anything organic. The floors
+    # keep small halogenated molecules such as CHCl3 legal.
+    for element, count in counts.items():
+        if element in ("C", "H"):
+            continue
+        share, floor = _HETEROATOM_LIMITS.get(element, _DEFAULT_HETEROATOM_LIMIT)
+        if count > max(share * carbons, floor):
+            return False
+    return True
+
+
+def _hill_formula(parsed: list[tuple[str, int]]) -> str | None:
+    """Reassemble pairs into a formula, if they are valid Hill notation."""
+    pairs = [("O" if element == "0" else element, count) for element, count in parsed]
+    elements = [element for element, _ in pairs]
+    if "C" not in elements or len(set(elements)) != len(elements):
+        return None
+    if any(element not in _ELEMENTS for element in elements):
+        return None
+    if not _is_possible(pairs):
+        return None
+    # Hill order: carbon, then hydrogen, then everything else alphabetically.
+    rest = elements[2:] if elements[:2] == ["C", "H"] else elements[1:]
+    if elements[0] != "C" or rest != sorted(rest):
+        return None
+    return "".join(f"{element}{count if count > 1 else ''}" for element, count in pairs)

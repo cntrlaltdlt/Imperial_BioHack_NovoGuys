@@ -224,9 +224,6 @@ def _order_torsions(
     if not rotatable:
         return [], [], []
 
-    fragments, sizes = np.unique(fragment_of, return_counts=True)
-    root = int(fragments[int(np.argmax(sizes))])
-
     by_fragment: dict[int, list[tuple[int, int]]] = {}
     for a, b in rotatable:
         by_fragment.setdefault(int(fragment_of[a]), []).append((a, b))
@@ -236,19 +233,30 @@ def _order_torsions(
     axis_tip: list[int] = []
     moving: list[np.ndarray] = []
 
-    visited = {root}
-    queue = deque([root])
-    while queue:
-        fragment = queue.popleft()
-        for origin, tip in by_fragment.get(fragment, []):
-            child = int(fragment_of[tip])
-            if child in visited:
-                continue
-            visited.add(child)
-            queue.append(child)
-            axis_origin.append(origin)
-            axis_tip.append(tip)
-            moving.append(_subtree_mask(tip, origin, neighbours, n))
+    # A molecule can arrive as several disconnected components -- a salt, a
+    # co-crystal, any SMILES containing a dot. Rooting the walk at a single
+    # fragment would silently freeze every other component, losing its torsions
+    # from both the search and the entropy correction, so each component gets
+    # its own root: its own largest fragment.
+    fragments, sizes = np.unique(fragment_of, return_counts=True)
+    size_of = dict(zip(fragments.tolist(), sizes.tolist(), strict=True))
+    visited: set[int] = set()
+    for root in sorted(size_of, key=lambda f: -size_of[f]):
+        if root in visited:
+            continue
+        visited.add(root)
+        queue = deque([root])
+        while queue:
+            fragment = queue.popleft()
+            for origin, tip in by_fragment.get(fragment, []):
+                child = int(fragment_of[tip])
+                if child in visited:
+                    continue
+                visited.add(child)
+                queue.append(child)
+                axis_origin.append(origin)
+                axis_tip.append(tip)
+                moving.append(_subtree_mask(tip, origin, neighbours, n))
     return axis_origin, axis_tip, moving
 
 

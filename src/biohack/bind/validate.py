@@ -36,9 +36,6 @@ from biohack.bind.scoring import affinity, build_grid_maps
 from biohack.bind.search import SearchSettings, dock_conformers
 
 
-# Independent search chains given to the crystal conformer in rigid mode.
-RIGID_SEARCH_CHAINS = 8
-
 # The cofactors bound in the target structures, by PDB residue name.
 _COFACTOR_SMILES = {
     # 6-hydroxymethyl-7,8-dihydropterin pyrophosphate
@@ -221,12 +218,7 @@ def redock_cofactor(
             raise ValueError("could not map the crystal structure onto the rebuilt molecule")
         order = np.argsort(np.asarray(match))
         crystal = reference_coords[order]
-        # A real run searches every generated conformer with a chain of its
-        # own. One crystal conformer would get one chain, which is too little
-        # search to be a fair test of it, so it is searched several times over
-        # (each copy is seeded separately).
-        centred = crystal - crystal.mean(axis=0)
-        conformers = np.repeat(centred[None, :, :], RIGID_SEARCH_CHAINS, axis=0)
+        conformers = (crystal - crystal.mean(axis=0))[None, :, :]
     else:
         conformers = ligand.conformers
 

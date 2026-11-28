@@ -21,7 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from rdkit import Chem, RDLogger
 from scipy.optimize import linear_sum_assignment
+
+RDLogger.DisableLog("rdApp.*")
 
 from biohack.bind.engine import DockingResult
 from biohack.bind.ligand import LigandFilter, pose_to_molblock, prepare_ligand
@@ -56,21 +59,52 @@ class Guess:
     combined: float
 
 
-def read_structures(path: Path) -> list[Molecule]:
+def canonical_smiles(smiles: str) -> str:
+    """RDKit's canonical form, or the input unchanged if it will not parse.
+
+    An unparsable string is kept so the row still reaches the docking step,
+    which reports the failure per molecule rather than dropping it silently.
+    """
+    mol = Chem.MolFromSmiles(smiles)
+    return Chem.MolToSmiles(mol) if mol is not None else smiles
+
+
+def read_structures(
+    path: Path, catalogue: dict[str, str] | None = None
+) -> list[Molecule]:
     """Group `structures.csv` into distinct molecules.
 
-    Rows with no SMILES are skipped: there is nothing to dock. Spectra sharing
-    a structure are collapsed into one molecule so it is docked once, and the
-    spare spectrum IDs become free lower-ranked guesses later.
+    Spectra sharing a structure are collapsed into one molecule, so it is
+    docked once and the spare spectrum IDs become free lower-ranked guesses
+    later.
+
+    Args:
+        path: the identification step's output.
+        catalogue: InChIKey skeleton to SMILES, from `biohack.bind.catalogue`.
+            The format allows a row to give only a key; without a structure
+            there is nothing to dock, so we look it up locally rather than drop
+            the row.
     """
     by_smiles: dict[str, list[str]] = {}
     with path.open(newline="") as handle:
         for row in csv.DictReader(handle):
             smiles = (row.get("smiles") or "").strip()
             spectrum_id = (row.get("spectrum_id") or "").strip()
+            if not smiles and catalogue:
+                key = (row.get("inchikey14") or "").strip().split("-")[0].upper()
+                smiles = catalogue.get(key, "")
             if not smiles or not spectrum_id:
                 continue
-            by_smiles.setdefault(smiles, []).append(spectrum_id)
+            # Group on the canonical form, not the text. Two spellings of one
+            # structure would otherwise be docked twice and could take rank 1
+            # and rank 2 for the same target, spending a free guess on an
+            # answer identical to the one above it. This is a live risk because
+            # the SMILES can come either from the CSV or verbatim from the
+            # reference library.
+            smiles = canonical_smiles(smiles)
+            ids = by_smiles.setdefault(smiles, [])
+            if spectrum_id not in ids:
+                ids.append(spectrum_id)
     return [
         Molecule(smiles=smiles, spectrum_ids=tuple(sorted(ids)))
         for smiles, ids in sorted(by_smiles.items())
@@ -121,14 +155,31 @@ def score_matrix(
         return empty, empty, empty, docked
 
     by_target = {target_id: column for column, target_id in enumerate(target_ids)}
-    affinity = np.zeros((len(docked), len(target_ids)))
+    # NaN means "not docked here", which is different from "scored zero". Rows
+    # start as NaN so a target with no result at all is also marked unmeasured
+    # rather than silently scoring a perfect-looking 0.0.
+    affinity = np.full((len(docked), len(target_ids)), np.nan)
     for row, molecule in enumerate(docked):
         for result in results[molecule.smiles]:
-            affinity[row, by_target[result.target_id]] = result.affinity
+            if result.target_id in by_target:
+                affinity[row, by_target[result.target_id]] = result.affinity
 
-    # How much better than its own average this molecule does on this target.
-    selectivity = affinity - affinity.mean(axis=1, keepdims=True)
+    # How much better than its own average this molecule does on this target,
+    # averaging only over the targets it was actually docked into.
+    with np.errstate(invalid="ignore"):
+        means = np.nanmean(
+            np.where(np.isfinite(affinity), affinity, np.nan), axis=1, keepdims=True
+        )
+    means = np.where(np.isfinite(means), means, 0.0)
+    selectivity = affinity - means
     combined = affinity + selectivity_weight * selectivity
+
+    # An unmeasured cell must never win. Pushing it to +inf keeps it out of both
+    # the Hungarian assignment and the per-target sort without pretending to a
+    # score.
+    unmeasured = ~np.isfinite(affinity)
+    selectivity = np.where(unmeasured, np.inf, selectivity)
+    combined = np.where(unmeasured, np.inf, combined)
     return affinity, selectivity, combined, docked
 
 
@@ -155,7 +206,7 @@ def choose_guesses(
         return []
 
     n_targets = len(target_ids)
-    rows, columns = linear_sum_assignment(combined[:, :n_targets])
+    rows, columns = linear_sum_assignment(combined)
     rank_one: dict[int, int] = {int(column): int(row) for row, column in zip(rows, columns)}
     assigned_rows = set(rank_one.values())
 
@@ -169,6 +220,7 @@ def choose_guesses(
         order += [row for row in ranked if row not in order]
 
         rank = 1
+        used: set[str] = set()
         for row in order:
             if rank > MAX_GUESSES_PER_TARGET:
                 break
@@ -177,6 +229,9 @@ def choose_guesses(
             for spectrum_id in molecule.spectrum_ids:
                 if rank > MAX_GUESSES_PER_TARGET:
                     break
+                if spectrum_id in used:
+                    continue  # one spectrum can be named under two structures
+                used.add(spectrum_id)
                 guesses.append(
                     Guess(
                         target_id=target_id,
@@ -239,7 +294,7 @@ def write_pose(
     pocket: Pocket,
     n_conformers: int,
     limits: LigandFilter | None = None,
-    tolerance: float = 0.5,
+    tolerance: float = 0.0,
 ) -> PoseCheck:
     """Write one `poses/target_<n>.sdf` and verify it sits in the box.
 

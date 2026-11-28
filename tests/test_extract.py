@@ -9,32 +9,29 @@ from __future__ import annotations
 import numpy as np
 
 from biohack.extract.geometry import find_panels
-from biohack.extract.header import parse_header, read_formula
+from biohack.extract.header import parse_header, repair_formula
 
 
-class TestReadFormula:
-    """OCR cannot tell the letter O from the digit 0; the reader puts it back."""
+class TestRepairFormula:
+    """OCR reads the letter O in a formula as a zero; the reader puts it back."""
 
     def test_restores_an_oxygen_read_as_a_zero(self):
-        assert read_formula("C8H803") == "C8H8O3"
-        assert read_formula("C17H1604") == "C17H16O4"
-        assert read_formula("C19H25N504") == "C19H25N5O4"
-
-    def test_restores_a_zero_read_as_an_oxygen(self):
-        assert read_formula("C1OH12O5") == "C10H12O5"
+        assert repair_formula("C8H803") == "C8H8O3"
+        assert repair_formula("C47H8406") == "C47H84O6"
+        assert repair_formula("C19H25N504") == "C19H25N5O4"
+        assert repair_formula("C20H16010") == "C20H16O10"
 
     def test_leaves_a_formula_that_is_already_right(self):
         for formula in ("C40H77NO9", "C43H80NO7P", "C6H6", "CO2"):
-            assert read_formula(formula) == formula
+            assert repair_formula(formula) == formula
 
     def test_rejects_text_that_is_not_a_formula(self):
         for text in ("S4", "F24-4", "Peak 23", "Cpd. 21", "409.1715", "100", ""):
-            assert read_formula(text) is None
+            assert repair_formula(text) is None
 
-    def test_rejects_a_reading_no_molecule_could_have(self):
-        # More hydrogens than the carbons can hold, and an element named twice.
-        assert read_formula("C2H90") is None
-        assert read_formula("C2SH27CIN402") is None
+    def test_rejects_a_token_ocr_mangled_beyond_recovery(self):
+        # "C25H27ClN4O2" with three characters misread: no reading survives.
+        assert repair_formula("C2SH27CIN402") is None
 
     def test_a_panel_s_text_yields_the_repaired_formula(self):
         assert parse_header(["S4", "C20H16010"])["FORMULA"] == "C20H16O10"

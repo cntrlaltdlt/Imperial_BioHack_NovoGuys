@@ -48,10 +48,21 @@ cofactors remove between 1% and 5% of the free volume inside each box, so they
 narrow the site without blocking it.
 
 **Typing without hydrogens.** Crystal structures have no hydrogens, so
-donor/acceptor character is inferred: all nitrogens donate and accept, oxygens
-accept and also donate if they are a serine, threonine or tyrosine hydroxyl, and
-a carbon is hydrophobic unless it has an N or O within bonding distance. That
-last rule is geometric rather than a lookup table, so it works on cofactors too.
+donor/acceptor character is inferred. Oxygens accept, and also donate if they
+are a serine, threonine or tyrosine hydroxyl. A carbon is hydrophobic unless it
+has an N or O within bonding distance — a geometric rule rather than a lookup
+table, so it works on cofactors too.
+
+Nitrogen needs more care than it first appears. Almost every protein nitrogen
+*donates*, but hardly any **accept**: the backbone nitrogen is an amide, lysine
+and arginine are protonated, asparagine, glutamine and tryptophan are amide or
+pyrrole-like. Only the histidine ring nitrogens have a free lone pair. Marking
+them all acceptors — which we did at first — hands the heaviest-weighted term
+in the scoring function to contacts that would not make a hydrogen bond, and
+systematically over-scores amine- and amide-rich ligands. On the ligand side we
+have the molecular graph, so the same question is answered exactly: a nitrogen
+accepts unless it is positively charged, conjugated into a carbonyl or
+sulfonyl, or part of an aromatic sextet.
 
 ### The scoring function (`scoring.py`)
 
@@ -69,7 +80,10 @@ being feasible in Python and not.
 The grid is checked against the pairwise sum it stands in for, and the error is
 checked to fall as the fourth power of the spacing, which is the signature of
 correct trilinear interpolation. A map built with the wrong radius would pass a
-tolerance test and fail that one.
+tolerance test and fail that one. A separate test pins the edges: the position
+clamp and the base-index clamp are one apart, and conflating them made the
+outermost cell of every box unreachable while charging an out-of-box penalty
+for being inside it.
 
 ### The search (`search.py`, `torsions.py`)
 
@@ -84,14 +98,33 @@ large ligand random-walks and never finds the far side of the box. On our
 hardest validation case the chain reached −8.1 without restarts and −26.9 with
 them, for the same budget.
 
-**Flexible.** The best few placements are then re-minimised with the rotatable
-bonds free. This exists because rigid-conformer docking has a specific failure
-mode we measured rather than guessed: redocking a cofactor from its crystal
-conformer recovers the pose to 0.2 Å, but the closest generated conformer — only
-1.0 Å away in shape — lands 7 Å away, because in a tight site 1 Å of shape error
-is a clash that no amount of sliding and rotating will relieve. The flexible
-stage adds Vina's intramolecular term so a molecule cannot win by folding
-through itself.
+Every trial pose is relaxed twice and the better result kept: once straight
+down the real energy surface, and once via a softened steric wall at quarter
+weight. This is why the grids keep the repulsion on its own stack rather than
+folded in with everything else.
+
+The soft route exists because of a specific failure we measured rather than
+guessed: put a generated conformer 1.0 Å off the bound shape into its crystal
+pose and it scores −0.7, because it clips the protein, so it is discarded long
+before anything can relax it — yet relaxing it reaches −11.3 *without moving*.
+
+Doing it twice, rather than just softening, is also measured. Softening the
+search itself fails in the opposite direction: the soft surface has its minima
+*inside* the protein, so the ligand slides in and the real site stops being a
+minimum at all. Our large validation case went from −26.9 to −9.7 that way, and
+the other case needs the soft route to work. The two failures are not a
+trade-off to tune between — the comparison is made on the real function, so
+taking the better of the two routes cannot be worse than either.
+
+**Refinement.** The shortlist is then re-minimised at full repulsion, with the
+rotatable bonds free if the molecule has any. Two things make this necessary
+rather than optional. The softening has to be paid back: a placement that was
+allowed to clip the protein either settles out of the clash here or loses to one
+that never clashed — and that applies to rigid molecules too, which is a
+mistake we made and a test now guards. And rigid-conformer docking cannot adjust
+a shape, only choose one, so without this stage a conformer that is nearly right
+can never become right. Vina's intramolecular term is included here so a
+molecule cannot win by folding through itself.
 
 "Rotatable" means single, acyclic, not an amide, with at least two heavy atoms
 on each side. The last condition drops methyls and hydroxyls, which only move
@@ -131,36 +164,51 @@ cofactors already bound in two of the PDB files. We remove one, dock it back,
 and measure the symmetry-corrected RMSD from where crystallography put it.
 `biohack-bind redock` runs this.
 
-Rigid mode starts from the crystal conformer and tests the scoring function and
-the placement search. Full mode throws the crystal geometry away and rebuilds
-from SMILES, exactly as a real run does, and is harder.
+Rigid mode starts from the crystal conformer and searches only where to put it,
+so it tests the scoring function and the placement search. Full mode throws the
+crystal geometry away and rebuilds from SMILES, exactly as a real run does.
 
 Measured on this machine (`uv run biohack-bind redock`, seed 20261129):
 
-| Cofactor | Target | Mode | RMSD | Score |
-| --- | --- | --- | --- | --- |
-| NDP | 1 | rigid | **0.33 A** | -13.97 |
-| NDP | 1 | full | 8.87 A | -10.42 |
-| HH2 | 2 | rigid | 6.63 A | +4.92 |
-| HH2 | 2 | full | 3.01 A | -10.28 |
+| Cofactor | Target | Heavy atoms | Torsions | Mode | RMSD | Score |
+| --- | --- | --- | --- | --- | --- | --- |
+| NDP (NADPH) | 1 | 48 | 13 | rigid | **0.15 Å** | −15.29 |
+| NDP (NADPH) | 1 | 48 | 13 | full | 9.1 Å | −11.83 |
+| HH2 | 2 | 22 | 5 | rigid | **0.20 Å** | −11.89 |
+| HH2 | 2 | 22 | 5 | full | 7.0 Å | −9.62 |
 
-Only one of the four lands where crystallography put it, and that is worth
-stating plainly rather than rounding up.
+An earlier revision of this note reported 0.33 Å and a *positive* score of
++4.92, and read the latter as a receptor-preparation problem. It was not. It
+was a defect: the placement stage scored against a softened steric wall and
+nothing re-minimised the result at full strength unless the molecule had a
+rotatable bond, so a clash was being reported as an answer. Both numbers above
+are from the fixed code.
 
-NDP rigid is the case that works, and it is the one that tests what rigid mode
-is meant to test: given the right conformer, the energy landscape and the
-optimiser find the right place in the box. HH2 rigid fails with a *positive*
-score, which is a different kind of failure -- the crystal conformer clashes
-with the rigid receptor as we have typed it, so no placement of it scores well.
-That points at receptor preparation for that site, not at the search.
+**Rigid mode** passes on both cofactors. That is the result that says the
+energy landscape and the optimiser are right, and it is the reason to trust a
+pose this engine produces at all.
 
-Both validation cases are nucleotide cofactors with twelve or more rotatable
-bonds, which is the worst case for this approach and well outside what we
+**Full mode** fails on both, and it is worth being precise about why, because
+"the search is not good enough" would be the wrong lesson.
+
+For HH2 we traced it. The conformer generator is not the problem: its best
+conformer is 1.05 Å from the bound shape. The search is not the problem either.
+Place that conformer in the crystal pose and refine it, and it settles at −11.3
+while *staying* at 1.1 Å — the right answer is reachable and the optimiser
+reaches it. But the pose the search prefers, 7 Å away, scores −12.6. The
+scoring function simply likes the wrong site about 1.3 kcal/mol more than the
+right one. No amount of searching fixes being told the wrong thing, and we
+stopped tuning the search once we could show that.
+
+That is a known characteristic of empirical scoring functions on large, floppy,
+highly polar ligands in solvent-exposed sites, which is exactly what both of
+these are. They are the worst case for this method and well outside what we
 actually have to dock: the candidate set tops out at 13 torsions with a median
 of 5, and at 48 heavy atoms with a median of 22. So these numbers are a floor
-rather than an expectation. They are still the only honest evidence we have, and
-what they support is ranking molecules against each other -- which is what
-`targets.csv` needs -- rather than the submitted poses being close to the truth.
+rather than an expectation. They are also the only honest evidence we have, and
+what they support most strongly is ranking molecules against each other — which
+is what `targets.csv` needs — rather than every submitted pose being close to
+the truth.
 
 ## Known weaknesses
 
@@ -176,6 +224,15 @@ what they support is ranking molecules against each other -- which is what
   from something nearby.
 - **Very flexible molecules degrade.** Cost grows with the torsion count and so
   does the chance of missing the global minimum.
+- **The scoring function can prefer the wrong site outright.** Measured, not
+  feared: see the validation section. When that happens the search finds the
+  wrong pose faithfully and nothing downstream can tell.
+- **We take the best-scoring pose, not the most reproducible one.** Docking
+  programs usually cluster their top poses and prefer a populated cluster over
+  a lone low score, because the best score is the noisier signal. We keep
+  several distinct minima per conformer already, so the clustering is a short
+  step from here; we did not take it because our two validation cases are
+  scoring-limited and could not have told us whether it helped.
 
 ## What we would do with another week
 
