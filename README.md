@@ -135,6 +135,9 @@ uv run biohack-extract data/spectra_images/0001.png data/spectra_images/0002.jpg
 
 # Every image -> submission_files/spectra.mgf:
 uv run biohack-extract
+
+# Every extracted spectrum -> submission_files/structures.csv:
+uv run biohack-identify
 ```
 
 The same images always give the same MGF, byte for byte, whatever the number of worker
@@ -147,7 +150,9 @@ A different Tesseract version can change individual label readings.
 | Stage | Command | Reads | Writes |
 | --- | --- | --- | --- |
 | 1. Images to spectra | `uv run biohack-extract` | `data/spectra_images/` | `submission_files/spectra.mgf` |
+| 2. Spectra to molecules | `uv run biohack-identify` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf`, `data/candidates/candidates.csv` | `submission_files/structures.csv` |
 | Validation of stage 1 | `uv run biohack-validate` | `data/ms_database/library.mgf` | `docs/validation.md` |
+| Check of stage 2 | `uv run biohack-identify --evaluate` | `data/ms_database/library.mgf` | accuracy on held-out library spectra, printed |
 
 **1. Images to spectra** (`src/biohack/extract/`). For each image: find the axes and split
 stacked figures into panels (`0578a`, `0578b`, ...); read the tick numbers to map pixel
@@ -158,6 +163,11 @@ fields, writing only the fields the figure prints. Design notes are in
 
 Options: `--image-dir`, `--output`, `--workers` (default: up to 8; lower it if memory is
 short, since the largest images are over 20 megapixels).
+
+**2. Spectra to molecules** (`src/biohack/identify/`). Each extracted spectrum is searched
+against the reference library first. When no library spectrum matches convincingly, the
+structures in `data/candidates/` are tried instead, by predicting their fragments. The
+library index is built on the first run and cached afterwards.
 
 **Validation** (`src/biohack/validate/`). The challenge images have no answers, so this
 renders figures of its own from library spectra, in the same plot styles, runs stage 1 on
