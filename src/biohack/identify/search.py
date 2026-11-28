@@ -106,8 +106,14 @@ class LibrarySearch:
         positive: bool | None = None,
         precursor_tolerance: float = 0.6,
         allow_analogues: bool = True,
+        formula: str = "",
     ) -> list[Match]:
-        """Return the best library matches for one query spectrum."""
+        """Return the best library matches for one query spectrum.
+
+        A `formula` printed on the figure restricts the search to entries of
+        that composition, which is a far harder constraint than any
+        similarity threshold.
+        """
         if mz.size == 0:
             return []
 
@@ -123,6 +129,14 @@ class LibrarySearch:
             if allow_analogues:
                 close |= difference <= ANALOGUE_WINDOW
             allowed &= close
+        if formula:
+            from biohack.identify.candidates import formula_matches
+
+            same = np.array(
+                [formula_matches(formula, str(f)) for f in self.library.formulas], bool
+            )
+            if same.any():
+                allowed &= same
         if not allowed.any():
             return []
 

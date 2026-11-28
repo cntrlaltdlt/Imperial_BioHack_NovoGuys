@@ -21,10 +21,13 @@ from biohack.identify.search import LibrarySearch
 # A library hit at least this good is taken as the answer outright.
 STRONG_LIBRARY_SCORE = 0.60
 # A candidate structure must explain at least this much of the spectrum
-# before it is allowed to displace a library hit. Set high deliberately:
-# measuring what a library hit costs us (see evaluate_pipeline) showed the
-# candidate path overriding correct library hits when it was set lower.
-MIN_CANDIDATE_SCORE = 0.60
+# before it is allowed to displace a library hit. Swept from 0.3 to 0.8
+# against both halves of the question -- what the fallback costs when the
+# library had the answer (evaluate_pipeline) and what it wins when the
+# library did not (evaluate_candidate_path). Anything from 0.3 to 0.7 gave
+# the same result, because the comparative rule below does the real work;
+# this sits in the middle of that flat range.
+MIN_CANDIDATE_SCORE = 0.50
 
 
 @dataclass
@@ -48,6 +51,7 @@ class Query:
     intensity: np.ndarray
     precursor: float | None
     positive: bool | None
+    formula: str = ""  # molecular formula, where the figure printed one
 
 
 def read_queries(path: str | Path) -> list[Query]:
@@ -70,7 +74,14 @@ def read_queries(path: str | Path) -> list[Query]:
             positive = False
 
         queries.append(
-            Query(metadata.get("TITLE", "?"), mz, intensity, precursor, positive)
+            Query(
+                metadata.get("TITLE", "?"),
+                mz,
+                intensity,
+                precursor,
+                positive,
+                formula=metadata.get("FORMULA", ""),
+            )
         )
     return queries
 
@@ -133,6 +144,7 @@ def _identify_one(
         precursor=query.precursor,
         positive=query.positive,
         precursor_tolerance=0.6 if stated else 3.0,
+        formula=query.formula,
     )
     best = search.best_compound(matches)
 
@@ -142,7 +154,12 @@ def _identify_one(
     candidate_hit = None
     if candidates and query.precursor is not None:
         candidate_hit = best_candidate(
-            candidates, query.mz, query.intensity, query.precursor, query.positive
+            candidates,
+            query.mz,
+            query.intensity,
+            query.precursor,
+            query.positive,
+            formula=query.formula,
         )
 
     if candidate_hit is not None:
