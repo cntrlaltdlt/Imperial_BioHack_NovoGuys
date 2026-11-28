@@ -16,7 +16,8 @@ from __future__ import annotations
 import numpy as np
 
 from biohack.identify.library import Library
-from biohack.identify.pipeline import _implied_precursor
+from biohack.identify.candidates import Candidate
+from biohack.identify.pipeline import Query, _identify_one, _implied_precursor
 from biohack.identify.search import LibrarySearch
 
 # Peaks below this fraction of the tallest are usually too small to label,
@@ -103,3 +104,71 @@ def evaluate(
         "top1_with_header": correct / attempted if attempted else 0.0,
         "top1_without_header": correct_without_header / attempted if attempted else 0.0,
     }
+
+
+def evaluate_pipeline(
+    library: Library,
+    candidates: list[Candidate],
+    n_spectra: int = 200,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Test the whole decision, not just the search.
+
+    Library search and the candidate fallback are each reasonable on their
+    own; what is unproven is the rule that chooses between them. These
+    spectra all have a correct answer *in the library*, so any time the
+    candidate path wins here it has overridden a hit it should not have.
+    That is the number this reports.
+    """
+    rng = np.random.default_rng(seed)
+    search = LibrarySearch(library)
+    keys, counts = np.unique(library.inchikeys, return_counts=True)
+    repeated = set(keys[counts >= 2].tolist())
+    usable = np.flatnonzero(
+        np.isfinite(library.precursor_mz) & np.isin(library.inchikeys, list(repeated))
+    )
+    chosen = rng.choice(usable, size=min(n_spectra, usable.size), replace=False)
+
+    attempted = correct = overridden = 0
+    for index in chosen:
+        mz, intensity = library.peaks(int(index))
+        mz, intensity = degrade(mz, intensity, rng)
+        if mz.size < 3:
+            continue
+        attempted += 1
+        truth = str(library.inchikeys[index]).split("-")[0]
+
+        query = Query(
+            spectrum_id=str(index),
+            mz=mz,
+            intensity=intensity,
+            precursor=float(library.precursor_mz[index]),
+            positive=bool(library.positive[index]),
+        )
+        hidden = _HideRow(search, int(index))
+        result = _identify_one(query, hidden, library, candidates)
+        if result.inchikey14 == truth:
+            correct += 1
+        elif result.source == "candidate":
+            overridden += 1
+
+    return {
+        "spectra": attempted,
+        "top1": correct / attempted if attempted else 0.0,
+        "lost_to_candidate": overridden / attempted if attempted else 0.0,
+    }
+
+
+class _HideRow:
+    """A search that pretends one library row is not there."""
+
+    def __init__(self, search: LibrarySearch, hidden: int):
+        self._search = search
+        self._hidden = hidden
+        self.library = search.library
+
+    def search(self, *args, **kwargs):
+        return [m for m in self._search.search(*args, **kwargs) if m.index != self._hidden]
+
+    def best_compound(self, matches):
+        return self._search.best_compound(matches)

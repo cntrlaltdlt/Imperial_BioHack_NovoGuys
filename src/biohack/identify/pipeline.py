@@ -20,11 +20,11 @@ from biohack.identify.search import LibrarySearch
 
 # A library hit at least this good is taken as the answer outright.
 STRONG_LIBRARY_SCORE = 0.60
-# Below this, a library hit is weaker evidence than a candidate structure
-# that explains most of the peaks.
-WEAK_LIBRARY_SCORE = 0.35
-# A candidate must explain at least this much of the spectrum to be named.
-MIN_CANDIDATE_SCORE = 0.30
+# A candidate structure must explain at least this much of the spectrum
+# before it is allowed to displace a library hit. Set high deliberately:
+# measuring what a library hit costs us (see evaluate_pipeline) showed the
+# candidate path overriding correct library hits when it was set lower.
+MIN_CANDIDATE_SCORE = 0.60
 
 
 @dataclass
@@ -145,21 +145,21 @@ def _identify_one(
             candidates, query.mz, query.intensity, query.precursor, query.positive
         )
 
-    library_score = best.score if best else 0.0
     if candidate_hit is not None:
         candidate, candidate_score, adduct = candidate_hit
-        beats_library = candidate_score >= MIN_CANDIDATE_SCORE and (
-            library_score < WEAK_LIBRARY_SCORE or (best is not None and best.shifted)
-        )
-        if beats_library:
-            return Identification(
-                query.spectrum_id,
-                smiles=candidate.smiles,
-                inchikey14=candidate.inchikey14,
-                source="candidate",
-                score=candidate_score,
-                note=f"{candidate.candidate_id} as {adduct}",
-            )
+        # A candidate wins only against a library hit that is itself weak or
+        # merely an analogue, and only if it explains more than that hit did.
+        library_is_soft = best is None or best.shifted
+        if candidate_score >= MIN_CANDIDATE_SCORE and library_is_soft:
+            if best is None or candidate_score > best.score:
+                return Identification(
+                    query.spectrum_id,
+                    smiles=candidate.smiles,
+                    inchikey14=candidate.inchikey14,
+                    source="candidate",
+                    score=candidate_score,
+                    note=f"{candidate.candidate_id} as {adduct}",
+                )
 
     if best is not None and best.score > 0:
         return _from_library(query.spectrum_id, library, best)

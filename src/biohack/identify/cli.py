@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from biohack.identify.candidates import load_candidates
-from biohack.identify.evaluate import evaluate
+from biohack.identify.evaluate import evaluate, evaluate_pipeline
 from biohack.identify.library import load_index
 from biohack.identify.pipeline import identify_all, read_queries, write_structures
 
@@ -32,9 +32,15 @@ def main() -> None:
 
     if arguments.evaluate:
         scores = evaluate(library, n_spectra=arguments.n_eval)
-        print(f"held-out spectra tested: {scores['spectra']:.0f}")
+        print(f"search only, held-out spectra tested: {scores['spectra']:.0f}")
         print(f"  top-1 with header:    {scores['top1_with_header']:.1%}")
         print(f"  top-1 without header: {scores['top1_without_header']:.1%}")
+
+        candidates = load_candidates(arguments.candidates)
+        whole = evaluate_pipeline(library, candidates, n_spectra=min(arguments.n_eval, 200))
+        print(f"whole pipeline, spectra tested: {whole['spectra']:.0f}")
+        print(f"  top-1:                      {whole['top1']:.1%}")
+        print(f"  lost by preferring candidate: {whole['lost_to_candidate']:.1%}")
         return
 
     queries = read_queries(arguments.spectra)
