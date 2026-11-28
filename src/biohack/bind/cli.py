@@ -3,6 +3,9 @@
     biohack-bind prepare                 # parse the receptors, build the grids
     biohack-bind run                     # the full pipeline, writes submission files
     biohack-bind run --candidates 200    # same, on candidate structures, for testing
+    biohack-bind redock                  # validate against the bound cofactors
+
+All options go after the subcommand.
 
 The run is resumable: every molecule's result is cached under `cache/bind/`, so
 re-running after an interruption only docks what is left.
@@ -25,8 +28,11 @@ from biohack.bind.engine import (
     get_grids,
     load_targets,
 )
+import numpy as np
+
 from biohack.bind.catalogue import build_catalogue
 from biohack.bind.ligand import LigandFilter
+from biohack.bind.pockets import read_pockets
 from biohack.bind.report import (
     Molecule,
     choose_guesses,
@@ -98,6 +104,21 @@ def dock_all(
     return results, skipped
 
 
+def _target_ids(args: argparse.Namespace, available: list[int]) -> list[int]:
+    """Validated, de-duplicated, ordered target ids.
+
+    A repeated id would add a second column for the same target, which then
+    skews every molecule's mean and produces six rows for that target -- a
+    failure that otherwise surfaces only after the whole docking run.
+    """
+    unknown = sorted(set(args.targets) - set(available))
+    if unknown:
+        raise SystemExit(
+            f"no such target(s): {unknown}. Available: {sorted(available)}"
+        )
+    return sorted(set(args.targets))
+
+
 def _config_from_args(args: argparse.Namespace) -> DockingConfig:
     return DockingConfig(
         proteins_dir=args.proteins,
@@ -105,7 +126,12 @@ def _config_from_args(args: argparse.Namespace) -> DockingConfig:
         grid_spacing=args.spacing,
         n_conformers=args.conformers,
         keep_waters=args.keep_waters,
-        search=SearchSettings(n_steps=args.steps, seed=args.seed),
+        search=SearchSettings(
+            n_steps=args.steps,
+            n_refine=args.refine,
+            soft_repulsion=args.soft_repulsion,
+            seed=args.seed,
+        ),
         limits=LigandFilter(
             max_molecular_weight=args.max_weight, max_heavy_atoms=args.max_heavy_atoms
         ),
@@ -116,7 +142,7 @@ def command_prepare(args: argparse.Namespace) -> int:
     """Parse the receptors and build (or rebuild) their grid maps."""
     config = _config_from_args(args)
     receptors, pockets = load_targets(config)
-    for target_id in args.targets:
+    for target_id in _target_ids(args, sorted(pockets)):
         receptor = receptors[target_id]
         pocket = pockets[target_id]
         kept = ", ".join(f"{name}x{count}" for name, count in sorted(receptor.kept_hetero.items()))
@@ -156,7 +182,8 @@ def _load_molecules(args: argparse.Namespace) -> list[Molecule]:
 def command_run(args: argparse.Namespace) -> int:
     """The whole thing: prepare, dock, rank, write `targets.csv` and the poses."""
     config = _config_from_args(args)
-    target_ids = list(args.targets)
+    pockets = read_pockets(config.proteins_dir / "pockets.csv")
+    target_ids = _target_ids(args, sorted(pockets))
 
     molecules = _load_molecules(args)
     if not molecules:
@@ -168,7 +195,6 @@ def command_run(args: argparse.Namespace) -> int:
         return 1
 
     print("building grid maps (cached after the first run)", file=sys.stderr)
-    _, pockets = load_targets(config)
     for target_id in target_ids:
         get_grids(config, target_id, rebuild=args.rebuild_grids)
 
@@ -193,6 +219,7 @@ def command_run(args: argparse.Namespace) -> int:
             f"{guess.affinity:>9.2f} {guess.selectivity:>11.2f}"
         )
 
+    bad_poses = 0
     if not args.no_poses:
         print()
         by_smiles_target = {
@@ -204,6 +231,17 @@ def command_run(args: argparse.Namespace) -> int:
             if guess.rank != 1:
                 continue
             result = by_smiles_target[(guess.smiles, guess.target_id)]
+            if not np.all(np.isfinite(result.coords)):
+                # This molecule was never docked into this box, so there is no
+                # pose to write. Writing one anyway would put a file of
+                # placeholder coordinates into the submission.
+                print(
+                    f"pose: target {guess.target_id} ({guess.spectrum_id}): not docked "
+                    "into this box, so no pose was written",
+                    file=sys.stderr,
+                )
+                bad_poses += 1
+                continue
             check = write_pose(
                 args.poses_dir / f"target_{guess.target_id}.sdf",
                 guess,
@@ -215,17 +253,19 @@ def command_run(args: argparse.Namespace) -> int:
             print(f"pose: {check.describe()}")
             if not check.ok:
                 print(
-                    "  ^ this pose is not in the frame of the PDB and would score "
-                    "nothing; do not submit it",
+                    "  ^ this pose is outside the box it was docked into and would "
+                    "score nothing; it has been written but should not be submitted",
                     file=sys.stderr,
                 )
+                bad_poses += 1
 
     warnings = sanity_check(guesses, target_ids)
     if warnings:
         print("\nsanity checks:", file=sys.stderr)
         for warning in warnings:
             print(f"  ! {warning}", file=sys.stderr)
-    return 0
+    # A non-zero exit so a scripted run cannot quietly ship an unusable pose.
+    return 2 if bad_poses else 0
 
 
 def command_redock(args: argparse.Namespace) -> int:
@@ -269,8 +309,13 @@ def _cofactor(text: str) -> tuple[int, str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    # Settings shared by every subcommand live on a parent parser, so they can
-    # be given either side of the subcommand name.
+    # Settings shared by every subcommand live on a parent parser, which is
+    # attached to the subparsers ONLY. Attaching it to the top-level parser as
+    # well looks harmless and is not: argparse fills the subcommand's namespace
+    # with that parser's defaults and copies them over whatever the top-level
+    # parser already set, so `--spacing 0.8 run` would silently run at the
+    # default 0.8 -> 0.4 and, worse, compute the default cache fingerprint. All
+    # of these go after the subcommand.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
         "--proteins", type=Path, default=Path("data/proteins"), help="directory of target PDBs"
@@ -290,6 +335,15 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--steps", type=int, default=24, help="Monte Carlo steps per conformer"
     )
+    common.add_argument(
+        "--refine", type=int, default=3, help="placements refined per molecule; 0 disables"
+    )
+    common.add_argument(
+        "--soft-repulsion",
+        type=float,
+        default=0.25,
+        help="steric wall weight during placement; 1.0 disables softening",
+    )
     common.add_argument("--seed", type=int, default=20261129, help="random seed")
     common.add_argument(
         "--keep-waters", action="store_true", help="keep crystallographic waters in the receptor"
@@ -303,7 +357,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="biohack-bind",
         description=__doc__,
-        parents=[common],
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)

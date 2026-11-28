@@ -101,7 +101,9 @@ def pair_energy(
     return attractive + repulsion_weight * repulsive
 
 
-@dataclass(frozen=True)
+# eq=False: the fields are ndarrays, so a generated __eq__ would raise
+# "truth value of an array is ambiguous" and __hash__ would refuse outright.
+@dataclass(frozen=True, eq=False)
 class GridMaps:
     """Precomputed receptor energy, one map per ligand atom type.
 
@@ -174,16 +176,21 @@ class GridMaps:
 
         fractional = (batch - self.origin) / self.spacing
         nx, ny, nz = self.shape
-        upper = np.array([nx - 2, ny - 2, nz - 2], dtype=float)
+        last_node = np.array([nx - 1, ny - 1, nz - 1], dtype=float)
 
-        # Clamp to the grid and charge for how far outside the pose strayed, so
-        # the optimiser feels a slope pushing it back in rather than a cliff.
-        clamped = np.clip(fractional, 0.0, upper)
-        overshoot = (fractional - clamped) * self.spacing
+        # Two different clamps, and conflating them is a bug worth naming: the
+        # *position* may run all the way to the last node, while the *base
+        # index* has to stop one short so that `base + 1` is still a node. Using
+        # the index limit for both leaves the outermost cell unreachable and
+        # charges an out-of-box penalty for being inside the box.
+        inside = np.clip(fractional, 0.0, last_node)
+        overshoot = (fractional - inside) * self.spacing
         penalty = OUT_OF_BOX_PENALTY * np.sum(overshoot**2, axis=(1, 2))
 
-        base = np.floor(clamped).astype(np.intp)
-        frac = clamped - base
+        # `frac` legitimately reaches 1.0 in the topmost cell, which is what
+        # lets the interpolation reach the last node.
+        base = np.clip(np.floor(inside), 0.0, last_node - 1).astype(np.intp)
+        frac = inside - base
         i, j, k = base[..., 0], base[..., 1], base[..., 2]
         u, v, w = frac[..., 0], frac[..., 1], frac[..., 2]
 

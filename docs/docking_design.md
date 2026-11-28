@@ -48,10 +48,21 @@ cofactors remove between 1% and 5% of the free volume inside each box, so they
 narrow the site without blocking it.
 
 **Typing without hydrogens.** Crystal structures have no hydrogens, so
-donor/acceptor character is inferred: all nitrogens donate and accept, oxygens
-accept and also donate if they are a serine, threonine or tyrosine hydroxyl, and
-a carbon is hydrophobic unless it has an N or O within bonding distance. That
-last rule is geometric rather than a lookup table, so it works on cofactors too.
+donor/acceptor character is inferred. Oxygens accept, and also donate if they
+are a serine, threonine or tyrosine hydroxyl. A carbon is hydrophobic unless it
+has an N or O within bonding distance — a geometric rule rather than a lookup
+table, so it works on cofactors too.
+
+Nitrogen needs more care than it first appears. Almost every protein nitrogen
+*donates*, but hardly any **accept**: the backbone nitrogen is an amide, lysine
+and arginine are protonated, asparagine, glutamine and tryptophan are amide or
+pyrrole-like. Only the histidine ring nitrogens have a free lone pair. Marking
+them all acceptors — which we did at first — hands the heaviest-weighted term
+in the scoring function to contacts that would not make a hydrogen bond, and
+systematically over-scores amine- and amide-rich ligands. On the ligand side we
+have the molecular graph, so the same question is answered exactly: a nitrogen
+accepts unless it is positively charged, conjugated into a carbonyl or
+sulfonyl, or part of an aromatic sextet.
 
 ### The scoring function (`scoring.py`)
 
@@ -69,7 +80,10 @@ being feasible in Python and not.
 The grid is checked against the pairwise sum it stands in for, and the error is
 checked to fall as the fourth power of the spacing, which is the signature of
 correct trilinear interpolation. A map built with the wrong radius would pass a
-tolerance test and fail that one.
+tolerance test and fail that one. A separate test pins the edges: the position
+clamp and the base-index clamp are one apart, and conflating them made the
+outermost cell of every box unreachable while charging an out-of-box penalty
+for being inside it.
 
 ### The search (`search.py`, `torsions.py`)
 

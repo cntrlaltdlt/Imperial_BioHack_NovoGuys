@@ -43,8 +43,8 @@ class SearchSettings:
     Attributes:
         n_steps: Metropolis steps per conformer in the rigid stage, each
             ending in a local minimisation.
-        n_refine: how many placements go on to refinement from each of the
-            two orderings, softened and honest. 0 skips refinement entirely.
+        n_refine: how many of the pool's best placements go on to refinement.
+            0 skips refinement entirely.
         n_refine_steps: Metropolis steps during flexible refinement.
         temperature: acceptance temperature for uphill moves, in the scoring
             function's raw units (roughly kcal/mol).
@@ -69,6 +69,11 @@ class SearchSettings:
             a basin it was handed.
         distinct_translation: how far apart two minima must be, in angstrom,
             to count as different places rather than the same one twice.
+        distinct_rotation: how far apart two minima must be in orientation, in
+            radians, to count as different. Both tests have to pass before two
+            poses are called the same, because a flipped ligand in the same
+            pocket is a genuinely different answer -- and is exactly the
+            alternative a softened wall tends to mis-rank.
         max_minimiser_iterations: cap on L-BFGS-B iterations per minimisation.
         seed: fixed so a rerun reproduces the same poses and scores.
     """
@@ -84,6 +89,7 @@ class SearchSettings:
     restart_probability: float = 0.25
     keep_per_conformer: int = 3
     distinct_translation: float = 1.5
+    distinct_rotation: float = 0.6
     steps_per_heavy_atom: float = 1.5
     max_minimiser_iterations: int = 60
     seed: int = 20261129
@@ -136,6 +142,13 @@ class _Objective:
         self.tree = tree
         self.n_angles = tree.n_torsions if flexible else 0
         self.repulsion_weight = repulsion_weight
+        # When no torsion can move, the ligand's internal energy is a constant,
+        # so it is computed once here instead of on every evaluation. It still
+        # has to be *included*, or a pose from this objective cannot be
+        # compared with one from a flexible objective that does include it.
+        self._constant_internal = (
+            self.internal_energy(conformer) if self.n_angles == 0 else 0.0
+        )
 
     @property
     def n_parameters(self) -> int:
@@ -203,6 +216,8 @@ class _Objective:
         energies = self.grids.score(batch, self.type_indices, self.repulsion_weight)
         if self.n_angles:
             energies = energies + np.array([self.internal_energy(l) for l in locals_])
+        else:
+            energies = energies + self._constant_internal
         return float(energies[0]), (energies[1:] - energies[0]) / _FD_STEP
 
 
@@ -239,10 +254,14 @@ def _bounds(grids: GridMaps, n_angles: int) -> list[tuple[float, float]]:
     out-of-box penalty for it. The caller checks the final pose properly.
     """
     pocket = grids.pocket
+    # Torsions are left unbounded. The parameter space is a circle and the
+    # scoring is periodic in it, so bounding at +/-pi puts an artificial wall
+    # exactly where a torsion needing to swing 180 degrees has to cross, and
+    # L-BFGS-B simply stops against it.
     return (
         [(float(low), float(high)) for low, high in zip(pocket.lower, pocket.upper, strict=True)]
         + [(-np.pi, np.pi)] * 3
-        + [(-np.pi, np.pi)] * n_angles
+        + [(None, None)] * n_angles
     )
 
 
@@ -355,7 +374,6 @@ def _rigid_stage(
             repulsion_weight=settings.soft_repulsion,
         )
         hard = _Objective(grids, conformer, type_indices, tree, flexible=False)
-        strain = hard.internal_energy(conformer)
 
         def settle(start: np.ndarray) -> tuple[float, np.ndarray]:
             """Relax a trial pose two ways and keep whichever is really better.
@@ -408,10 +426,11 @@ def _rigid_stage(
                 current_energy, current = energy, parameters
             _remember(minima, energy, parameters, settings)
 
-        # The rigid stage does not vary the strain, but conformers differ in it,
-        # so it has to be in the comparison between them.
+        # The rigid stage cannot vary the ligand's strain, but conformers
+        # differ in it, so it belongs in the comparison between them. The
+        # objective already includes it as a constant.
         placements += [
-            (energy + strain, conformer_index, parameters) for energy, parameters in minima
+            (energy, conformer_index, parameters) for energy, parameters in minima
         ]
 
     return placements
@@ -430,13 +449,21 @@ def _remember(
     over and over, which is exactly what a Metropolis chain does.
     """
     for index, (seen_energy, seen_parameters) in enumerate(minima):
-        if (
+        same_place = (
             np.linalg.norm(seen_parameters[0:3] - parameters[0:3])
             < settings.distinct_translation
-        ):
-            if energy < seen_energy:
-                minima[index] = (energy, parameters)
-            return
+        )
+        if not same_place:
+            continue
+        turn = Rotation.from_rotvec(parameters[3:6]) * Rotation.from_rotvec(
+            seen_parameters[3:6]
+        ).inv()
+        if np.linalg.norm(turn.as_rotvec()) >= settings.distinct_rotation:
+            continue  # same spot, different way round: a different answer
+        if energy < seen_energy:
+            minima[index] = (energy, parameters)
+            minima.sort(key=lambda item: item[0])
+        return
     minima.append((energy, parameters))
     minima.sort(key=lambda item: item[0])
     del minima[settings.keep_per_conformer :]
@@ -486,11 +513,7 @@ def _refine_stage(
                 * Rotation.from_rotvec(trial[3:6])
             ).as_rotvec()
             if n_angles:
-                trial[6:] = np.clip(
-                    trial[6:] + rng.normal(0.0, settings.torsion_sigma, n_angles),
-                    -np.pi,
-                    np.pi,
-                )
+                trial[6:] = trial[6:] + rng.normal(0.0, settings.torsion_sigma, n_angles)
 
             energy, parameters = _minimise(
                 objective, trial, bounds, settings.max_minimiser_iterations
