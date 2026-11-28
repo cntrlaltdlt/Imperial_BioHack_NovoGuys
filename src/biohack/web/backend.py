@@ -447,11 +447,12 @@ def _run_identifier(spectrum: dict) -> dict:
     intensity = np.array([p[1] for p in peaks], float)
     query = pipeline.query_from_block(spectrum["metadata"], mz, intensity)
 
-    stated = pipeline._stated_precursor(spectrum["metadata"]) is not None
+    stated = query.precursor_stated
     out: dict = {
         "query": {
             "precursor": query.precursor,
             "precursor_stated": stated,
+            "formula": query.formula,
             "positive": query.positive,
             "peaks": [[float(a), float(b)] for a, b in zip(query.mz, query.intensity)],
         },
@@ -472,6 +473,7 @@ def _run_identifier(spectrum: dict) -> dict:
         precursor=query.precursor,
         positive=query.positive,
         precursor_tolerance=out["thresholds"]["precursor_window"],
+        formula=query.formula,
     )
     best = search.best_compound(matches)
     hits = []
@@ -500,7 +502,12 @@ def _run_identifier(spectrum: dict) -> dict:
     scored = []
     if candidates and query.precursor is not None:
         scored = score_candidates(
-            candidates, query.mz, query.intensity, query.precursor, query.positive
+            candidates,
+            query.mz,
+            query.intensity,
+            query.precursor,
+            query.positive,
+            formula=query.formula,
         )
     out["candidates_in_mass_window"] = len(scored)
     out["candidate_hits"] = [

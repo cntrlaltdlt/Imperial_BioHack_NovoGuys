@@ -44,19 +44,42 @@ class DockingConfig:
     limits: LigandFilter = field(default_factory=LigandFilter)
 
     def fingerprint(self) -> str:
-        """Short hash of the settings, used to namespace the caches."""
+        """Short hash of everything that decides the answers.
+
+        This namespaces both caches, so anything left out of it is something a
+        stale cache can silently survive. That includes the *inputs*: if a
+        corrected `pockets.csv` or a replaced PDB did not change the hash, a
+        re-run would hand back the old answers computed against the old
+        geometry, with no error anywhere.
+        """
         payload = {
-            # Bumped whenever the meaning of a cached file changes, so an old
-            # cache is bypassed rather than silently misread.
-            "cache_format": 2,
+            # Bumped whenever the meaning of a cached file changes, or when a
+            # code change alters results without changing any setting -- the
+            # scoring weights and the search algorithm are not hashable here.
+            "cache_format": 3,
             "grid_spacing": self.grid_spacing,
             "n_conformers": self.n_conformers,
             "keep_waters": self.keep_waters,
             "search": asdict(self.search),
             "limits": asdict(self.limits),
+            "receptors": self._receptor_digest(),
         }
         blob = json.dumps(payload, sort_keys=True).encode()
         return hashlib.sha256(blob).hexdigest()[:12]
+
+    def _receptor_digest(self) -> str:
+        """Hash of the pocket definitions and the target structures."""
+        digest = hashlib.sha256()
+        digest.update(str(self.proteins_dir).encode())
+        for path in sorted(self.proteins_dir.glob("*")):
+            if path.suffix.lower() not in (".pdb", ".csv"):
+                continue
+            digest.update(path.name.encode())
+            try:
+                digest.update(path.read_bytes())
+            except OSError:
+                digest.update(b"<unreadable>")
+        return digest.hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -82,7 +105,12 @@ def _grid_cache_path(config: DockingConfig, target_id: int) -> Path:
 
 
 def load_targets(config: DockingConfig) -> tuple[dict[int, Receptor], dict[int, Pocket]]:
-    """Parse the five PDB files and their docking boxes."""
+    """Parse the five PDB files and their docking boxes.
+
+    Only `prepare` needs the receptors themselves; everywhere else wants the
+    pockets alone and should call `read_pockets` rather than parse five PDBs to
+    throw them away.
+    """
     pockets = read_pockets(config.proteins_dir / "pockets.csv")
     receptors = {
         target_id: load_receptor(
@@ -100,15 +128,11 @@ def get_grids(config: DockingConfig, target_id: int, rebuild: bool = False) -> G
     pocket = pockets[target_id]
 
     if path.exists() and not rebuild:
-        with np.load(path) as stored:
-            return GridMaps(
-                origin=stored["origin"],
-                spacing=float(stored["spacing"]),
-                attractive=stored["attractive"],
-                repulsive=stored["repulsive"],
-                type_index={tuple(key): index for index, key in enumerate(_decode_keys(stored))},
-                pocket=pocket,
-            )
+        grids = _read_grid_cache(path, pocket)
+        if grids is not None:
+            return grids
+        # Unreadable or inconsistent: fall through and rebuild rather than
+        # making a human delete the file before anything will run again.
 
     receptor = load_receptor(
         config.proteins_dir / f"target_{target_id}.pdb", keep_waters=config.keep_waters
@@ -131,6 +155,35 @@ def get_grids(config: DockingConfig, target_id: int, rebuild: bool = False) -> G
         keys=np.array(ordered, dtype=float),
     )
     temporary.replace(path)
+    return grids
+
+
+def _read_grid_cache(path: Path, pocket: Pocket) -> GridMaps | None:
+    """Load cached grid maps, or None if they cannot be trusted.
+
+    A truncated npz raises `zipfile.BadZipFile`, which is not an `OSError`, so
+    the exception handling here is deliberately broad: any failure to read a
+    cache is a reason to rebuild it, never a reason to stop the run.
+    """
+    try:
+        with np.load(path) as stored:
+            grids = GridMaps(
+                origin=stored["origin"],
+                spacing=float(stored["spacing"]),
+                attractive=stored["attractive"],
+                repulsive=stored["repulsive"],
+                type_index={tuple(key): index for index, key in enumerate(_decode_keys(stored))},
+                pocket=pocket,
+            )
+    except Exception:
+        return None
+
+    # Belt and braces against a cache keyed on the wrong geometry: the maps
+    # must actually cover the box they are about to be used with.
+    counts = np.array(grids.shape, dtype=float)
+    expected_origin = pocket.centre - (counts - 1) * grids.spacing / 2.0
+    if not np.allclose(grids.origin, expected_origin, atol=1e-6):
+        return None
     return grids
 
 
@@ -175,15 +228,18 @@ def dock_molecule(
     for target_id in sorted(grids):
         grid = grids[target_id]
         if not _fits_in_box(ligand, grid.pocket):
-            # A molecule that cannot physically sit in the box is not a binder
-            # for this target; score it as hopeless rather than wasting a search.
+            # A molecule that cannot physically sit in the box was never docked
+            # here. That is "no measurement", not "scored zero": a 0.0 sits far
+            # above the real -5 to -12 range, and feeding it to the ranking
+            # would drag the molecule's mean up and hand it a large bogus
+            # selectivity bonus on the targets it *did* fit. NaN says so.
             results.append(
                 DockingResult(
                     target_id=target_id,
-                    affinity=0.0,
-                    raw_energy=0.0,
+                    affinity=float("nan"),
+                    raw_energy=float("nan"),
                     conformer_index=0,
-                    coords=np.zeros((len(ligand.atoms), 3)),
+                    coords=np.full((len(ligand.atoms), 3), np.nan),
                 )
             )
             continue
@@ -210,12 +266,30 @@ def dock_molecule(
 
 
 def _fits_in_box(ligand: Ligand, pocket: Pocket) -> bool:
-    """Could this molecule fit inside the box in any orientation?
+    """Could this molecule fit inside the box in some orientation?
 
-    A conservative test: the smallest sphere around the ligand's centroid has to
-    fit inside the largest sphere that fits in the box.
+    Comparing the ligand's bounding sphere to the sphere inscribed in the box
+    is far too strict: it judges an elongated molecule against the box's
+    *shortest* edge, so something that would lie comfortably along a 24.6 A
+    axis is rejected for not fitting a 20.8 A one. On the real candidate set
+    that rejected 16 of the 40 largest molecules.
+
+    Instead we measure the ligand's extent along its own principal axes and
+    check, longest against longest, that it could be laid into the box. This is
+    still approximate -- a rotated molecule is not a box -- but it errs the
+    right way, and the search applies a real out-of-box penalty regardless, so
+    this is only an optimisation to avoid hopeless searches.
     """
-    return ligand.bounding_radius <= float(np.min(pocket.size)) / 2.0
+    extents = []
+    for conformer in ligand.conformers:
+        centred = conformer - conformer.mean(axis=0)
+        # Principal axes: the directions the molecule actually extends along.
+        _, _, axes = np.linalg.svd(centred, full_matrices=False)
+        projected = centred @ axes.T
+        extents.append(projected.max(axis=0) - projected.min(axis=0))
+    # The most compact conformer is the one that has to fit.
+    smallest = min(extents, key=lambda e: float(np.sort(e)[::-1][0]))
+    return bool(np.all(np.sort(smallest)[::-1] <= np.sort(pocket.size)[::-1]))
 
 
 def _read_cache(path: Path, target_ids: list[int]) -> list[DockingResult] | None:
@@ -233,8 +307,11 @@ def _read_cache(path: Path, target_ids: list[int]) -> list[DockingResult] | None
                 )
                 for index in range(len(stored["target_ids"]))
             ]
-    except (OSError, KeyError, ValueError):
-        return None  # a half-written cache file is not worth crashing over
+    except Exception:
+        # Deliberately broad: a truncated npz raises zipfile.BadZipFile, which
+        # is not an OSError. Any unreadable cache should be re-docked, never
+        # crash the run.
+        return None
 
 
 def _write_cache(path: Path, results: list[DockingResult]) -> None:

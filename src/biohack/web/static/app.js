@@ -448,11 +448,11 @@ function renderIdentification() {
   html += `<div class="decision">
     <div class="step pass"><span class="icon">1</span><div>Precursor <b>${fmt(q.precursor)}</b> ${q.precursor_stated ? "printed on the figure" : "inferred from the heaviest peak"} ·
       ${q.positive === null ? "ion mode unknown" : q.positive ? "positive mode" : "negative mode"} ·
-      search window ±${th.precursor_window} Da (analogues up to ±250 Da). ${r.library_considered} library spectra re-scored.</div></div>
+      search window ±${th.precursor_window} Da (analogues up to ±250 Da)${q.formula ? ` · printed formula <b>${esc(q.formula)}</b> filters library and candidates` : ""}. ${r.library_considered} library spectra re-scored.</div></div>
     <div class="step ${strong ? "pass" : "fail"}"><span class="icon">${strong ? "✓" : "✗"}</span><div>Strong library match needs cosine ≥ ${th.strong_library} at the same precursor.
       Best compound: ${best ? `<b>${fmt(best.score, 3)}</b>${best.shifted ? " (analogue — shifted precursor)" : ""}` : "none"}.</div></div>
     ${strong ? "" : `<div class="step ${cand && cand.score >= th.min_candidate && libSoft ? "pass" : "fail"}"><span class="icon">${cand && cand.score >= th.min_candidate && libSoft ? "✓" : "✗"}</span><div>
-      Candidate structures: ${r.candidates_in_mass_window} fit the precursor mass.
+      Candidate structures: ${r.candidates_in_mass_window} fit the precursor mass${q.formula ? " and formula" : ""}.
       Best explains <b>${cand ? fmt(cand.score * 100, 1) + "%" : "–"}</b> of the intensity (needs ≥ ${th.min_candidate * 100}%, and the library hit must be weak or an analogue).</div></div>`}
     <div class="step final"><span class="icon">→</span><div>Answer: <span class="badge ${esc(d.source)}">${esc(d.source)}</span>
       score ${fmt(d.score, 3)} ${d.note ? `· <span class="smiles">${esc(d.note)}</span>` : ""}</div></div>

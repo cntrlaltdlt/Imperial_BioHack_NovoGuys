@@ -106,17 +106,23 @@ def formula_matches(printed: str, candidate_formula: str) -> bool:
         return True  # nothing printed, so nothing to contradict
     if printed == candidate_formula:
         return True
-    return _hydrogen_shifted(printed) == _hydrogen_shifted(candidate_formula)
+    printed_counts = _element_counts(printed)
+    candidate_counts = _element_counts(candidate_formula)
+    # One hydrogen either way is the ion-versus-neutral ambiguity. More than
+    # that is a different molecule: comparing with hydrogen ignored entirely
+    # would match a formula fifty-seven hydrogens away.
+    if printed_counts.pop("H", 0) - candidate_counts.pop("H", 0) not in (-1, 0, 1):
+        return False
+    return printed_counts == candidate_counts
 
 
-def _hydrogen_shifted(formula: str) -> tuple[tuple[str, int], ...]:
-    """The formula with its hydrogen count removed, for a looser comparison."""
-    counts = re.findall(r"([A-Z][a-z]?)(\d*)", formula)
-    return tuple(
-        (element, int(count or 1))
-        for element, count in counts
-        if element and element != "H"
-    )
+def _element_counts(formula: str) -> dict[str, int]:
+    """Element counts of a formula, as a dictionary."""
+    return {
+        element: int(count or 1)
+        for element, count in re.findall(r"([A-Z][a-z]?)(\d*)", formula)
+        if element
+    }
 
 
 def neutral_masses(precursor: float, positive: bool | None) -> list[tuple[str, float]]:
