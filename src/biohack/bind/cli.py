@@ -104,7 +104,12 @@ def _config_from_args(args: argparse.Namespace) -> DockingConfig:
         grid_spacing=args.spacing,
         n_conformers=args.conformers,
         keep_waters=args.keep_waters,
-        search=SearchSettings(n_steps=args.steps, seed=args.seed),
+        search=SearchSettings(
+            n_steps=args.steps,
+            steps_per_heavy_atom=args.steps_per_heavy_atom,
+            n_refine=args.refine,
+            seed=args.seed,
+        ),
         limits=LigandFilter(
             max_molecular_weight=args.max_weight, max_heavy_atoms=args.max_heavy_atoms
         ),
@@ -283,6 +288,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument(
         "--steps", type=int, default=24, help="Monte Carlo steps per conformer"
+    )
+    common.add_argument(
+        "--steps-per-heavy-atom",
+        type=float,
+        default=SearchSettings.steps_per_heavy_atom,
+        help="step budget per heavy atom; the real budget is the larger of this and --steps",
+    )
+    common.add_argument(
+        "--refine",
+        type=int,
+        default=SearchSettings.n_refine,
+        help="rigid placements carried into the flexible stage (0 skips it)",
     )
     common.add_argument("--seed", type=int, default=20261129, help="random seed")
     common.add_argument(
