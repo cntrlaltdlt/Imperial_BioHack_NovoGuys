@@ -35,7 +35,10 @@ class Report:
     failures: int = 0
 
     def check(self, passed: bool, label: str, detail: str = "") -> bool:
-        self.lines.append(f"{'PASS' if passed else 'FAIL'}  {label}{f' - {detail}' if detail else ''}")
+        # `detail` explains a failure, so showing it beside PASS reads as a
+        # warning about something that is in fact fine.
+        suffix = f" - {detail}" if detail and not passed else ""
+        self.lines.append(f"{'PASS' if passed else 'FAIL'}  {label}{suffix}")
         self.failures += not passed
         return passed
 
