@@ -237,6 +237,11 @@ def _hill_formula(parsed: list[tuple[str, int]]) -> str | None:
     elements = [element for element, _ in pairs]
     if "C" not in elements or len(set(elements)) != len(elements):
         return None
+    # A single element is not a formula worth reporting. Figures carry
+    # tokens like "C18" (an LC column) that parse perfectly well as one,
+    # and reporting a field the figure never showed costs us that field.
+    if len(elements) < 2:
+        return None
     if any(element not in _ELEMENTS for element in elements):
         return None
     if not _is_possible(pairs):
