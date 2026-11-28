@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 biohack-extract = "biohack.extract.cli:main"
 biohack-identify = "biohack.identify.cli:main"
+biohack-audit = "biohack.extract.audit:main"
 biohack-validate = "biohack.validate.cli:main"
 
 [build-system]

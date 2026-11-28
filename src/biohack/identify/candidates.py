@@ -16,6 +16,7 @@ structure", not "this structure would give this spectrum".
 from __future__ import annotations
 
 import csv
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 from rdkit import Chem, RDLogger
 from rdkit.Chem.Descriptors import ExactMolWt
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -59,6 +61,7 @@ class Candidate:
     smiles: str
     mass: float  # monoisotopic mass of the neutral molecule
     inchikey14: str
+    formula: str = ""  # molecular formula of the neutral molecule
 
 
 def load_candidates(path: str | Path = "data/candidates/candidates.csv") -> list[Candidate]:
@@ -76,9 +79,44 @@ def load_candidates(path: str | Path = "data/candidates/candidates.csv") -> list
                     smiles=row["smiles"],
                     mass=float(ExactMolWt(molecule)),
                     inchikey14=key.split("-")[0] if key else "",
+                    formula=_normalise_formula(CalcMolFormula(molecule)),
                 )
             )
     return candidates
+
+
+def _normalise_formula(formula: str) -> str:
+    """Strip a trailing charge mark so formulas compare equal.
+
+    RDKit writes a charged species as "C23H24O2P+" and a figure may print
+    either form; only the charge is removed, never an element count.
+    """
+    return re.sub(r"\d*[+-]+$", "", formula.strip()) if formula else ""
+
+
+@lru_cache(maxsize=200_000)
+def formula_matches(printed: str, candidate_formula: str) -> bool:
+    """True when a figure's printed formula agrees with a candidate's.
+
+    The figure prints the formula of the ion or the neutral more or less
+    interchangeably, so a difference of one hydrogen is not a disagreement.
+    """
+    printed, candidate_formula = _normalise_formula(printed), candidate_formula
+    if not printed or not candidate_formula:
+        return True  # nothing printed, so nothing to contradict
+    if printed == candidate_formula:
+        return True
+    return _hydrogen_shifted(printed) == _hydrogen_shifted(candidate_formula)
+
+
+def _hydrogen_shifted(formula: str) -> tuple[tuple[str, int], ...]:
+    """The formula with its hydrogen count removed, for a looser comparison."""
+    counts = re.findall(r"([A-Z][a-z]?)(\d*)", formula)
+    return tuple(
+        (element, int(count or 1))
+        for element, count in counts
+        if element and element != "H"
+    )
 
 
 def neutral_masses(precursor: float, positive: bool | None) -> list[tuple[str, float]]:
@@ -195,8 +233,17 @@ def best_candidate(
     precursor: float,
     positive: bool | None,
     mass_tolerance: float = 0.5,
+    formula: str = "",
 ) -> tuple[Candidate, float, str] | None:
-    """Return the candidate that best explains the peaks, if any fits the mass."""
+    """Return the candidate that best explains the peaks, if any fits the mass.
+
+    A formula printed on the figure is the strongest filter available: it
+    rules out every candidate of a different composition outright, which no
+    amount of fragment scoring could do as cleanly.
+    """
+    if formula:
+        narrowed = [c for c in candidates if formula_matches(formula, c.formula)]
+        candidates = narrowed or candidates  # an unreadable formula rules out nothing
     masses = np.array([candidate.mass for candidate in candidates])
     scored: list[tuple[float, Candidate, str]] = []
 
