@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 from rdkit import Chem
-from rdkit.Chem import rdMolAlign
+from rdkit.Chem import AllChem, rdMolAlign
 
 from biohack.bind.chem import AtomTable, canonical_type_keys
 from biohack.bind.ligand import LigandFilter, prepare_ligand
@@ -34,6 +34,18 @@ from biohack.bind.pockets import Pocket
 from biohack.bind.receptor import load_receptor
 from biohack.bind.scoring import affinity, build_grid_maps
 from biohack.bind.search import SearchSettings, dock_conformers
+
+
+# The cofactors bound in the target structures, by PDB residue name.
+_COFACTOR_SMILES = {
+    # 6-hydroxymethyl-7,8-dihydropterin pyrophosphate
+    "HH2": "NC1=NC2=C(N=C(COP(O)(=O)OP(O)(O)=O)CN2)C(=O)N1",
+    # NADPH
+    "NDP": (
+        "NC(=O)C1=CN(C=CC1)[C@@H]1O[C@H](COP(O)(=O)OP(O)(=O)OC[C@H]2O[C@H]"
+        "([C@H](OP(O)(O)=O)[C@@H]2O)n2cnc3c(N)ncnc23)[C@@H](O)[C@H]1O"
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -111,6 +123,16 @@ def extract_hetero_molecule(
     mol = Chem.MolFromPDBBlock("\n".join(lines) + "\nEND\n", removeHs=True, sanitize=False)
     if mol is None:
         raise ValueError(f"could not read residue {residue} from {pdb_path}")
+    template = _COFACTOR_SMILES.get(residue.upper())
+    if template is not None:
+        # A PDB file records which atoms are bonded but not the bond orders, so
+        # read as it stands every bond is single and a flat aromatic cofactor
+        # becomes a floppy saturated one. The orders come from the known
+        # structure instead; the coordinates are untouched.
+        try:
+            mol = AllChem.AssignBondOrdersFromTemplate(Chem.MolFromSmiles(template), mol)
+        except ValueError:
+            pass  # a different molecule under the same residue name: keep it as read
     try:
         Chem.SanitizeMol(mol)
     except Exception:
@@ -191,7 +213,7 @@ def redock_cofactor(
     if mode == "rigid":
         # Replace the generated conformer with the crystal one, matched atom for
         # atom, so the search starts from the right shape in the wrong place.
-        match = ligand.mol.GetSubstructMatch(reference)
+        match = _skeleton(ligand.mol).GetSubstructMatch(_skeleton(reference))
         if not match:
             raise ValueError("could not map the crystal structure onto the rebuilt molecule")
         order = np.argsort(np.asarray(match))
@@ -253,17 +275,39 @@ def _symmetry_corrected_rmsd(
     protein the pose landed, not whether its shape is right.
     """
     probe = Chem.RemoveHs(Chem.Mol(ligand.mol))
-    conformer = probe.GetConformer(int(conformer_index))
+    conformer = Chem.Conformer(probe.GetNumAtoms())
     for index in range(probe.GetNumAtoms()):
         conformer.SetAtomPosition(index, coords[index].tolist())
     single = Chem.Mol(probe)
     single.RemoveAllConformers()
     single.AddConformer(Chem.Conformer(conformer), assignId=True)
+    # Compared as bare skeletons: the rebuilt molecule and the crystal one are
+    # the same atoms and bonds, but can differ in which tautomer was drawn.
+    single, reference = _skeleton(single, keep_conformer=True), _skeleton(reference, keep_conformer=True)
     try:
         return float(rdMolAlign.CalcRMS(single, reference))
     except RuntimeError:
-        # Falls back to a positional RMSD if the two graphs will not match.
-        reference_coords = np.asarray(reference.GetConformer().GetPositions(), dtype=float)
-        if reference_coords.shape != coords.shape:
-            return float("nan")
-        return float(np.sqrt(np.mean(np.sum((coords - reference_coords) ** 2, axis=1))))
+        return float("nan")  # not the same molecule: no meaningful RMSD
+
+
+def _skeleton(mol: Chem.Mol, keep_conformer: bool = False) -> Chem.Mol:
+    """Heavy atoms joined by plain single bonds: elements and connectivity only."""
+    skeleton = Chem.RWMol()
+    heavy = [atom.GetIdx() for atom in mol.GetAtoms() if atom.GetAtomicNum() > 1]
+    index = {old: skeleton.AddAtom(Chem.Atom(mol.GetAtomWithIdx(old).GetAtomicNum())) for old in heavy}
+    for bond in mol.GetBonds():
+        begin, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if begin in index and end in index:
+            skeleton.AddBond(index[begin], index[end], Chem.BondType.SINGLE)
+    for atom in skeleton.GetAtoms():
+        atom.SetNoImplicit(True)
+    result = skeleton.GetMol()
+    result.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(result)
+    if keep_conformer and mol.GetNumConformers():
+        positions = mol.GetConformer().GetPositions()
+        conformer = Chem.Conformer(len(heavy))
+        for old, new in index.items():
+            conformer.SetAtomPosition(new, positions[old].tolist())
+        result.AddConformer(conformer, assignId=True)
+    return result

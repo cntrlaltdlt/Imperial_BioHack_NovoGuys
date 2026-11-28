@@ -74,16 +74,29 @@ def is_scored_element(element: str) -> bool:
 def canonical_type_keys() -> list[tuple[float, bool, bool, bool]]:
     """Every ligand atom type our typing rules can produce.
 
-    Grid maps are built per ligand atom type, so fixing the set up front — all
-    twelve of them — means a target's maps are computed once and reused for
-    every molecule, instead of being rebuilt whenever a new element turns up.
-    The cost of the two or three types that go unused is a few megabytes.
+    Grid maps are built per ligand atom type, so fixing the set up front means
+    a target's maps are computed once and reused for every molecule, instead
+    of being rebuilt whenever a new element turns up. The cost of the few
+    types that go unused is a few megabytes.
+
+    The list has to cover every combination the typing rules in `ligand` can
+    actually produce, not every combination that looks sensible. A nitrogen's
+    donor and acceptor flags are decided independently — it has a hydrogen or
+    it does not, and its lone pair is free or it is not — so all four
+    combinations occur, and an amide N-H (donor, no lone pair) is one of the
+    commonest groups in the whole candidate set. A type left out of this list
+    is not a bad score; it is a `KeyError` that stops the run.
+
+    Metals are absent on purpose: `prepare_ligand` refuses a molecule that
+    contains one, so no ligand atom ever carries the metal radius.
     """
     return [
         (1.9, True, False, False),  # C, hydrophobic
         (1.9, False, False, False),  # C, bonded to N or O
+        (1.8, False, False, False),  # N, neither: pyridinium, nitro
         (1.8, False, False, True),  # N, acceptor only
-        (1.8, False, True, True),  # N with a hydrogen
+        (1.8, False, True, False),  # N, donor only: amide, sulfonamide, pyrrole
+        (1.8, False, True, True),  # N with a hydrogen and a free lone pair
         (1.7, False, False, True),  # O, acceptor only
         (1.7, False, True, True),  # O with a hydrogen
         (2.0, False, False, False),  # S
