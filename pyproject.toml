@@ -12,6 +12,7 @@ dependencies = [
     "pytesseract>=0.3.13",
     "rdkit>=2026.9.2",
     "scipy>=1.17.1",
+    "tqdm>=4.70.1",
 ]
 
 [project.scripts]
@@ -19,6 +20,7 @@ biohack-extract = "biohack.extract.cli:main"
 biohack-identify = "biohack.identify.cli:main"
 biohack-audit = "biohack.extract.audit:main"
 biohack-validate = "biohack.validate.cli:main"
+biohack-bind = "biohack.bind.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -26,3 +28,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/biohack"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
