@@ -461,7 +461,7 @@ function renderIdentification() {
   html += `<div class="result-row"><div>${molBox(r.decision_svg, 250)}
       <div class="smiles" style="margin-top:6px">${esc(d.smiles) || "no call"}</div>
       <div class="smiles">InChIKey14 ${esc(d.inchikey14) || "–"}</div>
-      ${r.submitted && r.submitted.smiles && r.submitted.smiles !== d.smiles ? `<div class="banner warn">structures.csv holds a different answer (${esc(r.submitted.inchikey14)}); re-run <code>biohack-identify</code> to update it.</div>` : ""}
+      ${r.submitted && r.submitted.inchikey14 && d.inchikey14 && r.submitted.inchikey14 !== d.inchikey14 ? `<div class="banner warn">structures.csv holds a different answer (${esc(r.submitted.inchikey14)}); re-run <code>biohack-identify</code> to update it.</div>` : ""}
     </div><div>
       <h3 style="margin-top:0">Mirror plot: extracted (up) vs library hit (down)</h3>
       <div id="mirror"></div>
