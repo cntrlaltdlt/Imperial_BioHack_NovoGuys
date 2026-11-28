@@ -2,7 +2,7 @@
 
 For whoever records and edits the submission video. The brief asks for how we tackled
 images, molecules and binders, and what we would do with no spectral or molecular
-database. Total is 120 seconds and 294 spoken words, just under 2.5 words a second.
+database. Total is 120 seconds and 295 spoken words, just under 2.5 words a second.
 
 Numbers in the "What is said" column are written as they are spoken. Every one was
 re-measured from this repository on 28 November or is traced to a document below; the
@@ -124,5 +124,5 @@ uv run biohack-bind redock
 Speed up the long runs in the edit and show a "sped up" label, so that nobody takes a
 four-minute run for a four-second one.
 
-The narration is 294 words, which leaves no slack. If a take runs long, cut in this order: the last sentence of
+The narration is 295 words, which leaves no slack. If a take runs long, cut in this order: the last sentence of
 shot 3, then shot 8.
