@@ -22,7 +22,9 @@ from biohack.identify.search import LibrarySearch
 
 # Peaks below this fraction of the tallest are usually too small to label,
 # so their m/z comes from a pixel position rather than printed text.
-LABEL_THRESHOLD = 0.15
+from biohack.identify.search import LABELLED_INTENSITY
+
+LABEL_THRESHOLD = LABELLED_INTENSITY
 PIXEL_ERROR = 0.25  # Da, typical for a peak measured off the plot
 
 
@@ -111,6 +113,7 @@ def evaluate_pipeline(
     candidates: list[Candidate],
     n_spectra: int = 200,
     seed: int = 0,
+    with_formula: bool = False,
 ) -> dict[str, float]:
     """Test the whole decision, not just the search.
 
@@ -144,6 +147,7 @@ def evaluate_pipeline(
             intensity=intensity,
             precursor=float(library.precursor_mz[index]),
             positive=bool(library.positive[index]),
+            formula=str(library.formulas[index]) if with_formula else "",
         )
         hidden = _HideRow(search, int(index))
         result = _identify_one(query, hidden, library, candidates)
@@ -169,6 +173,104 @@ class _HideRow:
 
     def search(self, *args, **kwargs):
         return [m for m in self._search.search(*args, **kwargs) if m.index != self._hidden]
+
+    def best_compound(self, matches):
+        return self._search.best_compound(matches)
+
+
+def evaluate_candidate_path(
+    library: Library,
+    candidates: list[Candidate],
+    n_spectra: int = 150,
+    seed: int = 0,
+    with_formula: bool = False,
+) -> dict[str, float]:
+    """Test the case the library cannot answer at all.
+
+    `evaluate_pipeline` only ever shows what the candidate fallback costs,
+    because every spectrum it tests has a library answer to lose. This is
+    the other half: the compound is removed from the library entirely and
+    added to the candidate list, so the fallback is the only route to a
+    right answer. Between them the two tests bracket the threshold that
+    decides which path to believe.
+    """
+    from biohack.identify.candidates import Candidate as _Candidate
+
+    rng = np.random.default_rng(seed)
+    search = LibrarySearch(library)
+    usable = np.flatnonzero(np.isfinite(library.precursor_mz) & (library.smiles != ""))
+    chosen = rng.choice(usable, size=min(n_spectra, usable.size), replace=False)
+
+    attempted = correct = via_candidate = 0
+    for index in chosen:
+        mz, intensity = library.peaks(int(index))
+        mz, intensity = degrade(mz, intensity, rng)
+        if mz.size < 3:
+            continue
+        truth = str(library.inchikeys[index]).split("-")[0]
+        smiles = str(library.smiles[index])
+        if not truth or not smiles:
+            continue
+        attempted += 1
+
+        # The compound exists only as a structure, as if it had never been
+        # measured: every spectrum of it is hidden, and it joins the
+        # candidate list instead.
+        hidden = _HideCompound(search, library.inchikeys[index])
+        with_truth = candidates + [
+            _Candidate("TRUTH", smiles, _neutral_mass(smiles), truth, _formula_of(smiles))
+        ]
+        query = Query(
+            spectrum_id=str(index),
+            mz=mz,
+            intensity=intensity,
+            precursor=float(library.precursor_mz[index]),
+            positive=bool(library.positive[index]),
+            formula=str(library.formulas[index]) if with_formula else "",
+        )
+        result = _identify_one(query, hidden, library, with_truth)
+        if result.inchikey14 == truth:
+            correct += 1
+        if result.source == "candidate":
+            via_candidate += 1
+
+    return {
+        "spectra": attempted,
+        "top1": correct / attempted if attempted else 0.0,
+        "used_candidate_path": via_candidate / attempted if attempted else 0.0,
+    }
+
+
+def _formula_of(smiles: str) -> str:
+    """Molecular formula of a SMILES string, normalised for comparison."""
+    from rdkit import Chem
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    from biohack.identify.candidates import _normalise_formula
+
+    molecule = Chem.MolFromSmiles(smiles)
+    return _normalise_formula(CalcMolFormula(molecule)) if molecule is not None else ""
+
+
+def _neutral_mass(smiles: str) -> float:
+    """Monoisotopic mass of a SMILES string, or NaN if it will not parse."""
+    from rdkit import Chem
+    from rdkit.Chem.Descriptors import ExactMolWt
+
+    molecule = Chem.MolFromSmiles(smiles)
+    return float(ExactMolWt(molecule)) if molecule is not None else float("nan")
+
+
+class _HideCompound:
+    """A search that pretends every spectrum of one compound is missing."""
+
+    def __init__(self, search: LibrarySearch, inchikey: str):
+        self._search = search
+        self._hidden = search.library.inchikeys == inchikey
+        self.library = search.library
+
+    def search(self, *args, **kwargs):
+        return [m for m in self._search.search(*args, **kwargs) if not self._hidden[m.index]]
 
     def best_compound(self, matches):
         return self._search.best_compound(matches)
