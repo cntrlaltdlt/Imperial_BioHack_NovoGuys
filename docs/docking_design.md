@@ -150,15 +150,37 @@ cofactors already bound in two of the PDB files. We remove one, dock it back,
 and measure the symmetry-corrected RMSD from where crystallography put it.
 `biohack-bind redock` runs this.
 
-Rigid mode starts from the crystal conformer and tests the scoring function and
-the placement search. Both cofactors come back on top of themselves, which is
-the result that says the energy landscape and the optimiser are right.
+| case | heavy atoms | torsions | rigid | full |
+| --- | --- | --- | --- | --- |
+| NDP (NADPH) in target 1 | 48 | 13 | **0.15 Å** | 9.1 Å |
+| HH2 in target 2 | 22 | 5 | **0.20 Å** | 7.0 Å |
 
-Full mode throws the crystal geometry away and rebuilds from SMILES, exactly as
-a real run does, and is harder. Both validation cases are nucleotide cofactors
-with twelve or more rotatable bonds, which is the worst case for this approach
-and well outside what we actually have to dock: the candidate set tops out at 13
-torsions with a median of 5, and at 48 heavy atoms with a median of 22.
+**Rigid mode** starts from the crystal conformer and searches only where to put
+it, so it tests the scoring function and the placement search. Both cofactors
+come back on top of themselves. That is the result that says the energy
+landscape and the optimiser are right, and it is the reason to trust a pose
+this engine produces at all.
+
+**Full mode** throws the crystal geometry away and rebuilds from SMILES, as a
+real run does. Both cases fail it, and it is worth being precise about why,
+because "the search is not good enough" would be the wrong lesson.
+
+For HH2 we traced it. The conformer generator is not the problem: its best
+conformer is 1.05 Å from the bound shape. The search is not the problem either.
+Place that conformer in the crystal pose and refine it, and it settles at
+−11.3 while *staying* at 1.1 Å — the right answer is reachable and the
+optimiser reaches it. But the pose the search prefers, 7 Å away, scores −12.6.
+The scoring function simply likes the wrong site about 1.3 kcal/mol more than
+the right one. No amount of searching fixes being told the wrong thing, and we
+stopped tuning the search once we could show that.
+
+This is a known characteristic of empirical scoring functions on large, floppy,
+highly polar ligands in solvent-exposed sites, which is exactly what both of
+these are. They are the worst case for this method and well outside what we
+actually have to dock: the candidate set tops out at 13 torsions with a median
+of 5, and at 48 heavy atoms with a median of 22. We would rather report that
+plainly than quote a number from the one configuration that happened to land
+near the right site.
 
 ## Known weaknesses
 
@@ -174,6 +196,15 @@ torsions with a median of 5, and at 48 heavy atoms with a median of 22.
   from something nearby.
 - **Very flexible molecules degrade.** Cost grows with the torsion count and so
   does the chance of missing the global minimum.
+- **The scoring function can prefer the wrong site outright.** Measured, not
+  feared: see the validation section. When that happens the search finds the
+  wrong pose faithfully and nothing downstream can tell.
+- **We take the best-scoring pose, not the most reproducible one.** Docking
+  programs usually cluster their top poses and prefer a populated cluster over
+  a lone low score, because the best score is the noisier signal. We keep
+  several distinct minima per conformer already, so the clustering is a short
+  step from here; we did not take it because our two validation cases are
+  scoring-limited and could not have told us whether it helped.
 
 ## What we would do with another week
 
