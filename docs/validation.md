@@ -79,15 +79,15 @@ field for a figure that does not show it.
 | `SCANS` | 26 | 25 | 96.2% | 0 |
 | `IONMODE` | 57 | 49 | 86.0% | 0 |
 | `ADDUCT` | 6 | 3 | 50.0% | 0 |
-| `FORMULA` | 40 | 4 | 10.0% | 0 |
-| **All fields** | 263 | 193 | 73.4% | 0 |
+| `FORMULA` | 40 | 16 | 40.0% | 2 |
+| **All fields** | 263 | 205 | 77.9% | 2 |
 
 | Plot style | Fields printed | Correct | Share |
 | --- | ---: | ---: | ---: |
-| Relative: open axes, "Relative intensity (%)" | 13 | 4 | 30.8% |
-| Intens.: boxed, "Intens. x10^n", header line | 139 | 101 | 72.7% |
+| Relative: open axes, "Relative intensity (%)" | 13 | 10 | 76.9% |
+| Intens.: boxed, "Intens. x10^n", header line | 139 | 103 | 74.1% |
 | Counts: boxed, "Counts vs. Mass-to-Charge" | 49 | 37 | 75.5% |
-| Percent: boxed, "%", "MS2 ... ES+ CE" header | 62 | 51 | 82.3% |
+| Percent: boxed, "%", "MS2 ... ES+ CE" header | 62 | 55 | 88.7% |
 
 ## The invented example figures
 
