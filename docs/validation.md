@@ -10,8 +10,8 @@ spectra from the reference library, renders them in the plot styles described in
 [image_survey.md](image_survey.md), runs the extractor on the rendered images, and
 compares the MGF it writes with the peaks that were drawn.
 
-- **Test set:** 60 figures, 91 spectra, 1669 drawn peaks
-  (`--figures 60 --seed 0`, Tesseract 5.5.5).
+- **Test set:** 400 figures, 577 spectra, 10228 drawn peaks
+  (`--figures 400 --seed 0`, Tesseract 5.4.0.20240606).
 - **Coverage:** four plot styles in equal numbers; about 15% of figures are stacked
   (3-5 panels lettered a-e); labels rotated by 90 degrees; crowded labels raised and
   joined to their stick by a grey leader line; about 20% JPEG; about 4% tilted by
@@ -34,11 +34,11 @@ treat these numbers as an estimate, not a score.
 
 | Plot style | Spectra | Read | Peaks drawn | Found | Found, distinct | Exact | Spurious | m/z err median (Da) | m/z err p95 (Da) | median (ppm) | p95 (ppm) | Intensity err median | Intensity err p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Relative: open axes, "Relative intensity (%)" | 19 | 100.0% | 441 | 80.0% | 87.2% | 28.3% | 15.6% | 0.0323 | 0.2270 | 141.7 | 1007 | 0.0003 | 0.0137 |
-| Intens.: boxed, "Intens. x10^n", header line | 29 | 100.0% | 595 | 69.6% | 86.8% | 24.9% | 5.7% | 0.0491 | 0.2366 | 224.3 | 2155 | 0.0009 | 0.0919 |
-| Counts: boxed, "Counts vs. Mass-to-Charge" | 23 | 100.0% | 394 | 76.1% | 85.8% | 22.8% | 2.6% | 0.0358 | 0.2475 | 173.6 | 1451 | 0.0004 | 0.0980 |
-| Percent: boxed, "%", "MS2 ... ES+ CE" header | 20 | 100.0% | 239 | 84.5% | 91.8% | 43.1% | 13.7% | 0.0073 | 0.2653 | 35.8 | 2789 | 0.0011 | 0.3800 |
-| **All** | 91 | 100.0% | 1669 | 76.0% | 87.4% | 27.9% | 9.3% | 0.0350 | 0.2435 | 152.3 | 1826 | 0.0005 | 0.0946 |
+| Relative: open axes, "Relative intensity (%)" | 136 | 98.5% | 2496 | 72.6% | 82.0% | 28.6% | 15.2% | 0.0249 | 0.2831 | 129.4 | 1879 | 0.0005 | 0.0924 |
+| Intens.: boxed, "Intens. x10^n", header line | 153 | 96.7% | 2878 | 73.2% | 85.5% | 27.0% | 8.8% | 0.0336 | 0.3004 | 159.5 | 2105 | 0.0006 | 0.0753 |
+| Counts: boxed, "Counts vs. Mass-to-Charge" | 153 | 96.7% | 2554 | 71.4% | 82.4% | 26.1% | 5.7% | 0.0341 | 0.3353 | 171.9 | 2257 | 0.0007 | 0.0839 |
+| Percent: boxed, "%", "MS2 ... ES+ CE" header | 135 | 100.0% | 2300 | 71.6% | 81.9% | 29.9% | 17.7% | 0.0208 | 0.3096 | 125.6 | 1993 | 0.0005 | 0.0959 |
+| **All** | 577 | 97.9% | 10228 | 72.2% | 83.1% | 27.8% | 11.8% | 0.0279 | 0.3085 | 146.5 | 2035 | 0.0006 | 0.0867 |
 
 ## Labelled and unlabelled peaks
 
@@ -46,8 +46,8 @@ A label prints the mass to 3-5 decimals; an unlabelled stick only has its pixel 
 
 | Peaks | Found | Exact | m/z err median (Da) | m/z err p95 (Da) |
 | --- | ---: | ---: | ---: | ---: |
-| Labelled (549) | 92.7% | 71.6% | 0.0001 | 0.1980 |
-| Unlabelled (1120) | 67.9% | 6.5% | 0.0700 | 0.2591 |
+| Labelled (3331) | 88.7% | 70.9% | 0.0000 | 0.1928 |
+| Unlabelled (6897) | 64.3% | 7.0% | 0.0669 | 0.3508 |
 
 ## Peaks, by hard case
 
@@ -55,15 +55,15 @@ A figure appears in every row that applies to it.
 
 | Case | Spectra | Read | Peaks drawn | Found | Found, distinct | Exact | Spurious | m/z err median (Da) | m/z err p95 (Da) | median (ppm) | p95 (ppm) | Intensity err median | Intensity err p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| stacked panels | 41 | 100.0% | 765 | 68.4% | 83.5% | 22.9% | 6.4% | 0.0611 | 0.2949 | 324.1 | 2591 | 0.0010 | 0.1546 |
-| rotated labels | 29 | 100.0% | 511 | 77.7% | 86.7% | 24.3% | 8.3% | 0.0473 | 0.2730 | 220.9 | 1978 | 0.0007 | 0.1599 |
-| leader lines | 69 | 100.0% | 1344 | 74.0% | 85.4% | 27.5% | 9.2% | 0.0367 | 0.2618 | 155.3 | 1977 | 0.0007 | 0.1084 |
-| tilted scan | 8 | 100.0% | 131 | 76.3% | 81.7% | 30.5% | 46.2% | 0.0325 | 0.2150 | 149.2 | 1100 | 0.0007 | 0.0565 |
-| PNG | 67 | 100.0% | 1318 | 75.2% | 86.3% | 26.9% | 7.5% | 0.0382 | 0.2451 | 171.9 | 1960 | 0.0006 | 0.0946 |
-| JPEG | 24 | 100.0% | 351 | 79.2% | 91.6% | 31.9% | 15.2% | 0.0274 | 0.2288 | 118.7 | 1484 | 0.0004 | 0.0710 |
-| width < 1000 px | 18 | 100.0% | 348 | 70.1% | 85.7% | 25.9% | 5.4% | 0.0573 | 0.2770 | 502.6 | 3247 | 0.0013 | 0.0843 |
-| width 1000-2500 px | 45 | 100.0% | 766 | 73.2% | 86.6% | 29.0% | 9.5% | 0.0370 | 0.2622 | 147.4 | 1524 | 0.0009 | 0.0887 |
-| width > 2500 px | 28 | 100.0% | 555 | 83.6% | 89.4% | 27.7% | 10.9% | 0.0298 | 0.1582 | 133.8 | 952 | 0.0002 | 0.0953 |
+| stacked panels | 235 | 96.6% | 4107 | 63.9% | 76.1% | 21.5% | 12.8% | 0.0678 | 0.3797 | 318.1 | 3235 | 0.0009 | 0.1179 |
+| rotated labels | 168 | 97.0% | 2701 | 74.2% | 85.3% | 28.4% | 10.6% | 0.0309 | 0.3078 | 159.6 | 2079 | 0.0006 | 0.1532 |
+| leader lines | 394 | 97.7% | 7396 | 70.4% | 81.0% | 26.9% | 13.8% | 0.0316 | 0.3291 | 155.7 | 2283 | 0.0007 | 0.1282 |
+| tilted scan | 21 | 100.0% | 404 | 69.3% | 79.3% | 30.0% | 64.5% | 0.0272 | 0.3031 | 146.3 | 1343 | 0.0007 | 0.0917 |
+| PNG | 451 | 97.3% | 8036 | 72.3% | 82.7% | 27.7% | 11.8% | 0.0275 | 0.3088 | 148.6 | 2017 | 0.0005 | 0.0946 |
+| JPEG | 126 | 100.0% | 2192 | 71.9% | 84.5% | 28.2% | 12.0% | 0.0287 | 0.3064 | 139.3 | 2173 | 0.0006 | 0.0565 |
+| width < 1000 px | 139 | 91.4% | 2476 | 62.8% | 76.1% | 20.7% | 13.3% | 0.0656 | 0.3953 | 412.6 | 3307 | 0.0012 | 0.0645 |
+| width 1000-2500 px | 258 | 100.0% | 4539 | 71.0% | 83.1% | 26.4% | 9.2% | 0.0390 | 0.3027 | 195.5 | 2079 | 0.0007 | 0.0618 |
+| width > 2500 px | 180 | 100.0% | 3213 | 81.3% | 87.5% | 35.3% | 14.1% | 0.0151 | 0.1506 | 80.6 | 916 | 0.0003 | 0.1234 |
 
 ## Header fields
 
@@ -73,21 +73,21 @@ field for a figure that does not show it.
 
 | Field | Printed | Correct | Share | Not printed |
 | --- | ---: | ---: | ---: | ---: |
-| `PEPMASS` | 58 | 47 | 81.0% | 0 |
-| `COLLISION_ENERGY` | 50 | 43 | 86.0% | 0 |
-| `RTINSECONDS` | 26 | 22 | 84.6% | 0 |
-| `SCANS` | 26 | 25 | 96.2% | 0 |
-| `IONMODE` | 57 | 49 | 86.0% | 0 |
-| `ADDUCT` | 6 | 3 | 50.0% | 0 |
-| `FORMULA` | 40 | 16 | 40.0% | 2 |
-| **All fields** | 263 | 205 | 77.9% | 2 |
+| `PEPMASS` | 344 | 279 | 81.1% | 0 |
+| `COLLISION_ENERGY` | 262 | 230 | 87.8% | 0 |
+| `RTINSECONDS` | 124 | 99 | 79.8% | 0 |
+| `SCANS` | 124 | 114 | 91.9% | 2 |
+| `IONMODE` | 303 | 260 | 85.8% | 0 |
+| `ADDUCT` | 72 | 54 | 75.0% | 0 |
+| `FORMULA` | 227 | 18 | 7.9% | 0 |
+| **All fields** | 1456 | 1054 | 72.4% | 2 |
 
 | Plot style | Fields printed | Correct | Share |
 | --- | ---: | ---: | ---: |
-| Relative: open axes, "Relative intensity (%)" | 13 | 10 | 76.9% |
-| Intens.: boxed, "Intens. x10^n", header line | 139 | 103 | 74.1% |
-| Counts: boxed, "Counts vs. Mass-to-Charge" | 49 | 37 | 75.5% |
-| Percent: boxed, "%", "MS2 ... ES+ CE" header | 62 | 55 | 88.7% |
+| Relative: open axes, "Relative intensity (%)" | 96 | 40 | 41.7% |
+| Intens.: boxed, "Intens. x10^n", header line | 660 | 484 | 73.3% |
+| Counts: boxed, "Counts vs. Mass-to-Charge" | 273 | 172 | 63.0% |
+| Percent: boxed, "%", "MS2 ... ES+ CE" header | 427 | 358 | 83.8% |
 
 ## The invented example figures
 

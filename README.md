@@ -133,7 +133,7 @@ Run everything from the repository root. Nothing uses the network.
 # A few images, to check the pipeline works (a few seconds each):
 uv run biohack-extract data/spectra_images/0001.png data/spectra_images/0002.jpg --output outputs/check.mgf
 
-# Every image -> submission_files/spectra.mgf:
+# Every image -> submission_files/spectra.mgf (under half an hour with 8 workers on a laptop):
 uv run biohack-extract
 
 # Every extracted spectrum -> submission_files/structures.csv:
@@ -144,10 +144,17 @@ uv run biohack-identify
 uv run biohack-bind run
 ```
 
-The same images always give the same MGF, byte for byte, whatever the number of worker
-processes. To compare a few spectra with our submission, extract them as in the first
-command and compare the blocks with the same `TITLE=` in `submission_files/spectra.mgf`.
-A different Tesseract version can change individual label readings.
+On one machine the same images always give the same MGF, byte for byte, whatever the
+number of worker processes. To compare a few spectra with our submission, extract them as
+in the first command and compare the blocks with the same `TITLE=` in
+`submission_files/spectra.mgf`.
+
+Between machines expect small differences, not an exact match. We re-ran the whole image
+set on a second machine (Windows, Tesseract 5.4.0) and compared it with the submitted
+file: 1,673 of 2,000 spectra were identical and 96.1% of the submitted peaks were
+reproduced within 0.01 Da. Most of the rest are unlabelled peaks whose mass moved by less
+than 0.1 Da. The likely cause is the OCR build: Tesseract is the one dependency `uv.lock`
+cannot pin, and one label read differently shifts the axis calibration for that figure.
 
 ### What each stage does
 
