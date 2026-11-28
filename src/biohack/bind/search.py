@@ -263,18 +263,29 @@ def dock_conformers(
         tree = _rigid_tree(conformers.shape[1])
     type_indices = grids.indices_for(atoms)
 
-    # Stage 1 ranks with a softened repulsion, so the shortlist has to be
-    # rescored at full strength before anything is compared against a refined
-    # pose. Mixing the two scales would make a clashing placement look good.
+    # Stage 1 ranks with a softened repulsion. Keeping that order for the
+    # shortlist is the point of softening — it is what stops a nearly-right
+    # pose being dropped for clipping the protein. But the energies themselves
+    # are on the wrong scale, so they are recomputed at full strength before
+    # anything is compared against a refined pose.
     shortlist = _rigid_stage(conformers, type_indices, grids, tree, settings)
-    candidates = [
-        (_total_energy(grids, conformers, type_indices, tree, index, parameters), index, parameters)
-        for _, index, parameters in shortlist
-    ]
-    best = min(candidates, key=lambda item: item[0])
+    best = min(
+        (
+            (
+                _total_energy(grids, conformers, type_indices, tree, index, parameters),
+                index,
+                parameters,
+            )
+            for _, index, parameters in shortlist
+        ),
+        key=lambda item: item[0],
+    )
 
-    if settings.n_refine > 0 and tree.n_torsions > 0:
-        refined = _flexible_stage(
+    if settings.n_refine > 0:
+        # Always polish at full repulsion, even for a molecule with nothing to
+        # turn: the placement was found against a softened wall, so without
+        # this a rigid molecule keeps whatever overlap the soft stage allowed.
+        refined = _refine_stage(
             sorted(shortlist, key=lambda item: item[0])[: settings.n_refine],
             conformers,
             type_indices,
@@ -411,7 +422,7 @@ def _rigid_stage(
     return placements
 
 
-def _flexible_stage(
+def _refine_stage(
     placements: list[tuple[float, int, np.ndarray]],
     conformers: np.ndarray,
     type_indices: np.ndarray,
@@ -419,17 +430,24 @@ def _flexible_stage(
     tree: TorsionTree,
     settings: SearchSettings,
 ) -> tuple[float, int, np.ndarray] | None:
-    """Relax the best placements with their rotatable bonds free."""
+    """Relax the best placements at full repulsion, torsions free if there are any.
+
+    This is where the softening is paid back. A placement that was allowed to
+    clip the protein either settles out of the clash here or loses to one that
+    never clashed.
+    """
     pocket = grids.pocket
-    bounds = _bounds(grids, tree.n_torsions)
+    flexible = tree.n_torsions > 0
+    n_angles = tree.n_torsions if flexible else 0
+    bounds = _bounds(grids, n_angles)
     best: tuple[float, int, np.ndarray] | None = None
 
     for rank, (_, conformer_index, rigid_parameters) in enumerate(placements):
         rng = np.random.default_rng([settings.seed, conformer_index, rank, 1])
         objective = _Objective(
-            grids, conformers[conformer_index], type_indices, tree, flexible=True
+            grids, conformers[conformer_index], type_indices, tree, flexible=flexible
         )
-        current = np.concatenate([rigid_parameters, np.zeros(tree.n_torsions)])
+        current = np.concatenate([rigid_parameters, np.zeros(n_angles)])
         current_energy, current = _minimise(
             objective, current, bounds, settings.max_minimiser_iterations
         )
@@ -447,11 +465,12 @@ def _flexible_stage(
                 Rotation.from_rotvec(rng.normal(0.0, settings.rotation_sigma / 2.0, 3))
                 * Rotation.from_rotvec(trial[3:6])
             ).as_rotvec()
-            trial[6:] = np.clip(
-                trial[6:] + rng.normal(0.0, settings.torsion_sigma, tree.n_torsions),
-                -np.pi,
-                np.pi,
-            )
+            if n_angles:
+                trial[6:] = np.clip(
+                    trial[6:] + rng.normal(0.0, settings.torsion_sigma, n_angles),
+                    -np.pi,
+                    np.pi,
+                )
 
             energy, parameters = _minimise(
                 objective, trial, bounds, settings.max_minimiser_iterations

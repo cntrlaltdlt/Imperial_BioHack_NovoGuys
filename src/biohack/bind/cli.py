@@ -25,6 +25,7 @@ from biohack.bind.engine import (
     get_grids,
     load_targets,
 )
+from biohack.bind.catalogue import build_catalogue
 from biohack.bind.ligand import LigandFilter
 from biohack.bind.report import (
     Molecule,
@@ -140,9 +141,14 @@ def _load_molecules(args: argparse.Namespace) -> list[Molecule]:
         molecules = read_candidates(path, limit=args.candidates or None)
         print(f"loaded {len(molecules)} test molecules from {path}", file=sys.stderr)
         return molecules
-    molecules = read_structures(args.structures)
+    catalogue = build_catalogue(
+        candidates=args.candidates_file, library=args.library_file
+    )
+    molecules = read_structures(args.structures, catalogue=catalogue)
     print(
-        f"loaded {len(molecules)} distinct structures from {args.structures}", file=sys.stderr
+        f"loaded {len(molecules)} distinct structures from {args.structures} "
+        f"({len(catalogue)} local structures available to resolve bare InChIKeys)",
+        file=sys.stderr,
     )
     return molecules
 
@@ -330,6 +336,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("data/candidates/candidates.csv"),
         help="candidate structures used by --candidates",
+    )
+    run.add_argument(
+        "--library-file",
+        type=Path,
+        default=Path("data/ms_database/library.mgf"),
+        help="reference library, used to turn a bare InChIKey into a structure",
     )
     run.add_argument(
         "--out-targets",

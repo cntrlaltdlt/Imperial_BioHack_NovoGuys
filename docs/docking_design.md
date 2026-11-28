@@ -84,14 +84,24 @@ large ligand random-walks and never finds the far side of the box. On our
 hardest validation case the chain reached −8.1 without restarts and −26.9 with
 them, for the same budget.
 
-**Flexible.** The best few placements are then re-minimised with the rotatable
-bonds free. This exists because rigid-conformer docking has a specific failure
-mode we measured rather than guessed: redocking a cofactor from its crystal
-conformer recovers the pose to 0.2 Å, but the closest generated conformer — only
-1.0 Å away in shape — lands 7 Å away, because in a tight site 1 Å of shape error
-is a clash that no amount of sliding and rotating will relieve. The flexible
-stage adds Vina's intramolecular term so a molecule cannot win by folding
-through itself.
+Placement also softens the steric wall, scoring the repulsion term at a quarter
+weight. This is why the grids keep the repulsion on its own stack rather than
+folded in with everything else. The reason is a specific failure we measured
+rather than guessed: put a generated conformer 1.0 Å off the bound shape into
+its crystal pose and it scores −0.7, because it clips the protein, so it is
+discarded long before anything can relax it — yet relaxing it reaches −11.3
+*without moving*. A quarter-strength wall keeps such a pose alive to be given
+that chance.
+
+**Refinement.** The shortlist is then re-minimised at full repulsion, with the
+rotatable bonds free if the molecule has any. Two things make this necessary
+rather than optional. The softening has to be paid back: a placement that was
+allowed to clip the protein either settles out of the clash here or loses to one
+that never clashed — and that applies to rigid molecules too, which is a
+mistake we made and a test now guards. And rigid-conformer docking cannot adjust
+a shape, only choose one, so without this stage a conformer that is nearly right
+can never become right. Vina's intramolecular term is included here so a
+molecule cannot win by folding through itself.
 
 "Rotatable" means single, acyclic, not an amide, with at least two heavy atoms
 on each side. The last condition drops methyls and hydroxyls, which only move

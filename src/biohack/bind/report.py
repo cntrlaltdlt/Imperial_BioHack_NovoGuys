@@ -56,18 +56,30 @@ class Guess:
     combined: float
 
 
-def read_structures(path: Path) -> list[Molecule]:
+def read_structures(
+    path: Path, catalogue: dict[str, str] | None = None
+) -> list[Molecule]:
     """Group `structures.csv` into distinct molecules.
 
-    Rows with no SMILES are skipped: there is nothing to dock. Spectra sharing
-    a structure are collapsed into one molecule so it is docked once, and the
-    spare spectrum IDs become free lower-ranked guesses later.
+    Spectra sharing a structure are collapsed into one molecule, so it is
+    docked once and the spare spectrum IDs become free lower-ranked guesses
+    later.
+
+    Args:
+        path: the identification step's output.
+        catalogue: InChIKey skeleton to SMILES, from `biohack.bind.catalogue`.
+            The format allows a row to give only a key; without a structure
+            there is nothing to dock, so we look it up locally rather than drop
+            the row.
     """
     by_smiles: dict[str, list[str]] = {}
     with path.open(newline="") as handle:
         for row in csv.DictReader(handle):
             smiles = (row.get("smiles") or "").strip()
             spectrum_id = (row.get("spectrum_id") or "").strip()
+            if not smiles and catalogue:
+                key = (row.get("inchikey14") or "").strip().split("-")[0].upper()
+                smiles = catalogue.get(key, "")
             if not smiles or not spectrum_id:
                 continue
             by_smiles.setdefault(smiles, []).append(spectrum_id)

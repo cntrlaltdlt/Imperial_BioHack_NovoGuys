@@ -546,6 +546,51 @@ class TestSearch:
         )
         assert refined.total_energy <= rigid.total_energy + 1e-9
 
+    def test_reported_energy_is_the_unsoftened_one(self):
+        """Placement softens the steric wall; the answer must not be softened.
+
+        Regression test. Rescoring the returned pose through the grid at full
+        repulsion has to reproduce the energy the pose claims, or we are
+        reporting a number from the placement stage's easier scoring function.
+        """
+        from biohack.bind.search import SearchSettings, dock_conformers
+
+        grids, ligand, _ = self._setup()
+        pose = dock_conformers(
+            ligand.conformers, ligand.atoms, grids, tree=ligand.torsions,
+            settings=SearchSettings(n_steps=8, n_refine=2, n_refine_steps=2),
+        )
+        rescored = float(
+            grids.score(pose.coords, grids.indices_for(ligand.atoms), 1.0)
+        )
+        assert rescored == pytest.approx(pose.raw_energy, abs=1e-6)
+
+    def test_a_rigid_molecule_is_polished_too(self):
+        """A molecule with no rotatable bonds still needs the full-repulsion pass.
+
+        Regression test: refinement used to be skipped when there was nothing
+        to turn, which left the pose wherever the softened placement put it,
+        overlap and all.
+        """
+        from biohack.bind.search import SearchSettings, dock_conformers
+
+        grids, _, _ = self._setup()
+        rigid_ligand = prepare_ligand(
+            "c1ccc2ccccc2c1", n_conformers=2, limits=LigandFilter(min_heavy_atoms=1)
+        )
+        assert rigid_ligand.torsions.n_torsions == 0
+
+        unpolished = dock_conformers(
+            rigid_ligand.conformers, rigid_ligand.atoms, grids,
+            tree=rigid_ligand.torsions, settings=SearchSettings(n_steps=8, n_refine=0),
+        )
+        polished = dock_conformers(
+            rigid_ligand.conformers, rigid_ligand.atoms, grids,
+            tree=rigid_ligand.torsions,
+            settings=SearchSettings(n_steps=8, n_refine=3, n_refine_steps=3),
+        )
+        assert polished.total_energy <= unpolished.total_energy + 1e-9
+
     def test_internal_energy_ignores_where_the_molecule_is(self):
         """Ligand strain is a property of its shape, not its place in the box."""
         from scipy.spatial.transform import Rotation
