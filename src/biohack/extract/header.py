@@ -16,8 +16,20 @@ _NUMBER = r"(\d+(?:\.\d+)?)"
 # not on what is possible in principle.
 _MAX_CARBONS = 300
 # element -> (share of the carbon count allowed, floor for small molecules)
-_HETEROATOM_LIMITS = {"O": (1.0, 12), "N": (0.5, 8)}
-_DEFAULT_HETEROATOM_LIMIT = (0.4, 8)
+_HETEROATOM_LIMITS = {
+    # A nucleotide or a phosphorylated sugar carries more oxygen than
+    # carbon (ATP is C10H16N5O13P3), and a perfluorinated chain more
+    # fluorine, so these two need real headroom.
+    "O": (2.0, 20),
+    "F": (2.0, 16),
+    "Cl": (2.0, 12),
+    "Br": (2.0, 12),
+    "I": (2.0, 12),
+    # Nitrogen stays tight: it is what rules out reading "N203" as 203
+    # nitrogens rather than as two nitrogens and three oxygens.
+    "N": (0.5, 8),
+}
+_DEFAULT_HETEROATOM_LIMIT = (0.5, 8)
 _ELEMENTS = {
     "C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Na", "K", "Si", "B", "Se",
 }
@@ -97,11 +109,26 @@ def repair_formula(token: str) -> str | None:
     if not token or not token[0].isupper():
         return None
     readings = {
-        formula
+        formula: _element_counts(formula)
         for parsed in _readings(token)
         if (formula := _hill_formula(parsed)) is not None
     }
-    return readings.pop() if len(readings) == 1 else None
+    if not readings:
+        return None
+    if len(readings) == 1:
+        return next(iter(readings))
+
+    # Two readings survive whenever the final count ends in a zero, because
+    # `C20H40` is also `C20H4` plus an oxygen. Both are legal Hill notation
+    # and both are possible molecules, so plausibility has to choose: the
+    # phantom oxygen always steals hydrogens, leaving a formula far more
+    # unsaturated than the one actually printed (C20H40 implies one ring or
+    # double bond; C20H4O implies nineteen). Prefer the saturated reading.
+    ranked = sorted(readings.items(), key=lambda item: _unsaturation(item[1]))
+    best, runner_up = ranked[0], ranked[1]
+    if _unsaturation(best[1]) == _unsaturation(runner_up[1]):
+        return None  # genuinely indistinguishable
+    return best[0]
 
 
 def _readings(token: str) -> list[list[tuple[str, int]]]:
@@ -155,10 +182,11 @@ def _element_at(token: str, position: int) -> str | None:
 
 
 def _is_possible(pairs: list[tuple[str, int]]) -> bool:
-    """Reject atom counts no molecule could have.
+    """Reject atom counts no small molecule could have.
 
-    Only the hydrogen bound does real work here: it is what distinguishes a
-    misread oxygen from an impossibly long hydrogen count.
+    These bounds only have to be loose enough to admit every real formula
+    and tight enough to kill readings like 203 nitrogens. Where two
+    readings both survive, `_unsaturation` decides between them.
     """
     counts = dict(pairs)
     carbons = counts.get("C", 0)
@@ -168,15 +196,39 @@ def _is_possible(pairs: list[tuple[str, int]]) -> bool:
     # room for hydrogens on nitrogen and the like; 4n+4 is generous.
     if counts.get("H", 0) > 4 * carbons + 4:
         return False
-    # Heteroatoms are outnumbered by carbon in anything organic. The floors
-    # keep small halogenated molecules such as CHCl3 legal.
+    # Heteroatoms are outnumbered by carbon in anything organic, but not by
+    # much: a nucleotide carries more oxygen than carbon, and a per-
+    # fluorinated chain more fluorine. The floors keep small molecules such
+    # as CHCl3 legal.
     for element, count in counts.items():
         if element in ("C", "H"):
             continue
         share, floor = _HETEROATOM_LIMITS.get(element, _DEFAULT_HETEROATOM_LIMIT)
         if count > max(share * carbons, floor):
             return False
-    return True
+    return _unsaturation(counts) >= 0
+
+
+def _element_counts(formula: str) -> dict[str, int]:
+    """Element counts of an assembled formula, as a dictionary."""
+    return {
+        element: int(count or 1)
+        for element, count in re.findall(r"([A-Z][a-z]?)(\d*)", formula)
+        if element
+    }
+
+
+def _unsaturation(counts: dict[str, int]) -> float:
+    """Rings plus double bonds implied by a formula.
+
+    The standard measure of how unsaturated a molecule is. Negative means
+    the formula cannot correspond to a molecule at all; a large value on
+    few carbons means it could in principle but almost certainly does not.
+    """
+    halogens = sum(counts.get(element, 0) for element in ("F", "Cl", "Br", "I"))
+    monovalent = counts.get("H", 0) + halogens
+    trivalent = counts.get("N", 0) + counts.get("P", 0)
+    return counts.get("C", 0) - monovalent / 2 + trivalent / 2 + 1
 
 
 def _hill_formula(parsed: list[tuple[str, int]]) -> str | None:

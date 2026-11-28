@@ -52,6 +52,15 @@ class Query:
     precursor: float | None
     positive: bool | None
     formula: str = ""  # molecular formula, where the figure printed one
+    precursor_stated: bool = True
+    """False when the precursor was guessed from the peaks, not printed.
+
+    This needs its own flag rather than being inferred from `precursor is
+    None`: a guess is filled in for every spectrum that lacks one, so by
+    the time the search runs the two cases are indistinguishable without
+    it, and a guess would be trusted to the same few decimals as a value
+    read off the page.
+    """
 
 
 def read_queries(path: str | Path) -> list[Query]:
@@ -62,6 +71,7 @@ def read_queries(path: str | Path) -> list[Query]:
         mz, intensity = mz[order], intensity[order]
 
         precursor = _stated_precursor(metadata)
+        stated = precursor is not None
         if precursor is None:
             precursor = _implied_precursor(mz, intensity)
 
@@ -81,6 +91,7 @@ def read_queries(path: str | Path) -> list[Query]:
                 precursor,
                 positive,
                 formula=metadata.get("FORMULA", ""),
+                precursor_stated=stated,
             )
         )
     return queries
@@ -136,8 +147,9 @@ def _identify_one(
     if query.mz.size == 0:
         return result
 
-    # A stated precursor is precise; an inferred one needs a wide window.
-    stated = query.precursor is not None
+    # A printed precursor is precise to a few decimals; a guessed one is
+    # only as good as "the heaviest peak is probably the precursor".
+    stated = query.precursor_stated
     matches = search.search(
         query.mz,
         query.intensity,

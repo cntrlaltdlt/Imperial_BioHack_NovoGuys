@@ -31,6 +31,10 @@ from biohack.bind.ligand import LigandFilter, pose_to_molblock, prepare_ligand
 from biohack.bind.pockets import Pocket
 
 MAX_GUESSES_PER_TARGET = 3
+# Stand-in cost for a molecule/target pair that was never measured. Any real
+# docking score is a small number of kcal/mol, so this loses to all of them
+# while staying finite enough for the assignment to solve.
+_UNMEASURED_COST = 1e6
 """Hard cap from the brief: a fourth row makes that target score zero."""
 
 
@@ -206,7 +210,15 @@ def choose_guesses(
         return []
 
     n_targets = len(target_ids)
-    rows, columns = linear_sum_assignment(combined)
+    # The assignment cannot be handed infinities: a target no molecule could
+    # be measured against is an all-infinite column, and SciPy rejects the
+    # whole matrix as infeasible rather than leaving that target unassigned.
+    # Losing every answer at ranking time, after hours of docking, is far
+    # worse than guessing badly for one target -- and a wrong guess costs
+    # nothing. So unmeasured cells become merely very expensive, and still
+    # lose to anything real.
+    feasible = np.where(np.isfinite(combined), combined, _UNMEASURED_COST)
+    rows, columns = linear_sum_assignment(feasible)
     rank_one: dict[int, int] = {int(column): int(row) for row, column in zip(rows, columns)}
     assigned_rows = set(rank_one.values())
 
