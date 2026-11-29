@@ -168,6 +168,8 @@ cannot pin, and one label read differently shifts the axis calibration for that 
 | 3. Molecules to binders | `uv run biohack-bind run` | `submission_files/structures.csv`, `data/proteins/` | `submission_files/targets.csv`, `submission_files/poses/` |
 | Validation of stage 1 | `uv run biohack-validate` | `data/ms_database/library.mgf` | `docs/validation.md` |
 | Check of stage 2 | `uv run biohack-identify --evaluate` | `data/ms_database/library.mgf` | accuracy on held-out library spectra, printed |
+| Confidence tiers | `uv run biohack-identify --calibrate` | `data/ms_database/library.mgf`, `data/candidates/` | how often each tier is right, `outputs/confidence.json` |
+| No-database formulas | `uv run python -m biohack.identify.denovo --evaluate` | `data/ms_database/library.mgf` | how often the true formula ranks first, `outputs/denovo_eval.json` |
 | Check of stage 3 | `uv run biohack-bind redock` | `data/proteins/` | the engine re-docking known cofactors, printed |
 | Accuracy of stage 1 | `uv run biohack-audit` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf` | peak accuracy against confident library matches, printed |
 
@@ -219,6 +221,10 @@ uv run biohack-web --open            # http://127.0.0.1:8000, local only, no net
 ```
 
 A local website that runs each stage on any image you pick and shows its working: the panels, ticks and sticks found (drawn over the image), the m/z calibration and label residuals, the extracted peaks and MGF block, the library hits with a mirror plot, the candidate scores and the final decision, and the binder guesses per protein. Images and results are read from `data/` and `submission_files/` at request time, so the site's own files contain no data. Use the "Invented example spectra" source for screenshots or demos.
+
+Every answer also gets a **confidence tier** (High, Medium or Low), shown in the Overview, in the image list and on each identification. The tier depends only on the route that won, its score and whether the precursor was printed (`src/biohack/identify/confidence.py`). Each tier's hit rate is measured on 660 held-out trials: High is right 80% of the time, Medium 67%, Low 21%. `biohack-identify` writes each answer's route, score and tier to `outputs/identifications.csv` next to `structures.csv`; the calibration writes `outputs/confidence.json`. For each spectrum, stage 4 also shows *why this structure*: which predicted fragment of the answer accounts for which peak. Stage 5, *without any database*, lists the molecular formulas that fit the precursor and its fragments (`src/biohack/identify/denovo.py`). On 189 held-out library spectra the true formula ranks first 53% of the time and in the top five 73%.
+
+**Try your own figure.** The explorer has an upload button, and you can drop a PNG or JPEG anywhere on it. The image goes through exactly the same extractor and identifier as the challenge images; it is written to `outputs/uploads/`, which is git-ignored, and nothing is uploaded anywhere. The example figures are extracted in the background when the server starts, so the demo opens instantly.
 
 The Binders tab shows each protein's three guesses docked in its pocket, in a small 3D viewer (drag to rotate, scroll to zoom, click a guess to highlight it). Rank 1 is the submitted `poses/target_<n>.sdf`. The submission keeps no poses for ranks 2 and 3, so `biohack.web.poses` re-docks them with exactly the settings `biohack-bind run` uses. It reuses `cache/bind/`; the first run builds the grid maps, about 13 minutes on a laptop, then roughly a minute per molecule. Re-docking on another machine need not reproduce a pose exactly (target 1's rank-1 pose came out 2.7 Å from the submitted one here), so the viewer labels these "re-docked" rather than presenting them as submitted.
 

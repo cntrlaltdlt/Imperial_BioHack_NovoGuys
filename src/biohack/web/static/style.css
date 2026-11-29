@@ -5,10 +5,10 @@
    ===================================================================== */
 :root {
   color-scheme: dark;
-  --bg: #0b0c0e;
-  --surface-1: #131417;
-  --surface-2: #1b1d21;
-  --surface-3: #24272c;
+  --bg: #08090a;
+  --surface-1: #101113;
+  --surface-2: #17191c;
+  --surface-3: #212429;
   --border: #2a2d33;
   --border-strong: #3a3e45;
   --text-primary: #eeeff1;
@@ -19,9 +19,9 @@
   --series-1: #338ced;
   --series-2: #e76624;
   --series-3: #00a888;
-  --accent: #4aa8ff;
-  --accent-ink: #06121f;
-  --brand-a: #1f9bf0;
+  --accent: #35e0ad;
+  --accent-ink: #04150f;
+  --brand-a: #35e0ad;
   --brand-b: #7fdcb0;
   --good: #3ec45a;
   --warn: #e0a030;
@@ -535,3 +535,91 @@ pre.mgf {
   .top-guess { grid-template-columns: 96px 1fr; }
   .footer { flex-direction: column; }
 }
+
+/* ---------------------------------------------------------------- confidence tiers */
+.chart .stick-u { stroke: var(--text-tertiary); stroke-width: 2; stroke-linecap: round; opacity: .55; }
+.tier {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; color: var(--text-primary); white-space: nowrap;
+  background: color-mix(in srgb, var(--tier) 16%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--tier) 45%, var(--border));
+}
+.tier i { font-style: normal; color: var(--tier); font-size: 11px; }
+.tier-dot { font-style: normal; color: var(--tier); font-size: 11px; width: 14px; display: inline-block; margin-right: 4px; }
+.tier-filter { display: block; margin: 8px 0 0; }
+.tier-filter select { width: 100%; }
+.honesty { margin-top: 22px; }
+.conf-rows { display: grid; gap: 8px; margin: 4px 0 12px; }
+.conf-row { display: grid; grid-template-columns: 112px 1fr 52px 150px; align-items: center; gap: 10px; font-size: 13.5px; }
+.conf-track { height: 14px; display: block; }
+.conf-bar { display: block; height: 100%; border-radius: 0 4px 4px 0; min-width: 2px; }
+.conf-count { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; }
+.conf-acc { color: var(--text-secondary); font-size: 13px; }
+.conf-acc b { color: var(--text-primary); }
+.conf-expected { font-size: 13.5px; margin: 0 0 10px; }
+.tier-key { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; color: var(--text-secondary); }
+.tier-key dd { margin: 0; align-self: center; }
+.conf-callout {
+  display: flex; gap: 12px; align-items: flex-start; padding: 11px 14px; margin: -6px 0 18px; font-size: 13.5px;
+  border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border);
+  box-shadow: inset 3px 0 0 var(--tier);
+}
+.limits { margin: 0; padding-left: 18px; display: grid; gap: 9px; font-size: 13.5px; color: var(--text-secondary); }
+.limits b { color: var(--text-primary); }
+@media (max-width: 720px) {
+  .conf-row { grid-template-columns: 100px 1fr 44px; }
+  .conf-acc { grid-column: 1 / -1; }
+}
+.image-list button { justify-content: flex-start; }
+.image-list button .tag { margin-left: auto; }
+
+/* ===================================================================
+   Display headings, upload, and the scanning state while OCR runs.
+   =================================================================== */
+.hero-title, .page-title, .section-title {
+  text-transform: uppercase;
+  letter-spacing: .01em;
+  font-weight: 700;
+}
+.hero-title { letter-spacing: -.005em; }
+.section-title { font-size: 15px; letter-spacing: .16em; color: var(--text-secondary); font-weight: 650; margin: 44px 0 16px; }
+.eyebrow {
+  display: inline-block; padding: 4px 14px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--brand-b) 35%, var(--border)); background: var(--surface-1);
+}
+.phase-num, .stage-num { border-radius: 999px; }
+
+/* upload */
+.upload { margin: 10px 0 2px; }
+.upload-btn {
+  width: 100%; justify-content: center; gap: 8px; padding: 9px 12px; font-size: 13.5px; border-radius: 10px;
+  border-style: dashed; background: var(--surface-2); color: var(--text-secondary);
+}
+.upload-btn:hover { color: var(--text-primary); border-color: var(--brand-b); border-style: solid; transform: none; }
+.upload-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.upload-note { margin: 6px 2px 0; font-size: 12px; color: var(--text-tertiary); }
+.upload-note.bad { color: var(--bad); }
+.explorer.dropping { position: relative; }
+.explorer.dropping::after {
+  content: "Drop a spectrum figure to run the pipeline on it";
+  position: absolute; inset: -8px; z-index: 6; display: grid; place-items: center;
+  border: 2px dashed var(--brand-b); border-radius: 16px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  font-weight: 600; color: var(--text-primary); pointer-events: none;
+}
+
+/* the figure is shown at once; this band marks the wait for OCR */
+.image-wrap.scanning img { opacity: .55; }
+.image-wrap.scanning .scanline {
+  position: absolute; left: 0; right: 0; height: 28%;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--brand-b) 22%, transparent), transparent);
+  animation: scan 1.6s var(--ease) infinite;
+}
+@keyframes scan { 0% { top: -28%; } 100% { top: 100%; } }
+.loading-steps span { animation: breathe 1.8s ease-in-out infinite; }
+.loading-steps span:nth-child(2) { animation-delay: .15s; }
+.loading-steps span:nth-child(3) { animation-delay: .3s; }
+.loading-steps span:nth-child(4) { animation-delay: .45s; }
+.loading-steps span:nth-child(5) { animation-delay: .6s; }
+.loading-steps span:nth-child(6) { animation-delay: .75s; }
+@keyframes breathe { 50% { color: var(--text-primary); border-color: var(--border-strong); } }

@@ -23,6 +23,11 @@ from pathlib import Path
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 EXAMPLE_DIR = Path("submission_files/example_submission_files")
+UPLOAD_DIR = Path("outputs/uploads")
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+# First bytes of the formats we accept, so a renamed file is refused rather
+# than written to disk and handed to the decoder.
+_MAGIC = {b"\x89PNG\r\n\x1a\n": ".png", b"\xff\xd8\xff": ".jpg"}
 
 
 @dataclass(frozen=True)
@@ -57,10 +62,25 @@ SOURCES = {
         EXAMPLE_DIR / "targets.csv",
         None,
     ),
+    # Figures the viewer's user drops in. There are no submission files to
+    # compare against, so every stage here is the live pipeline and nothing
+    # else. Kept under `outputs/`, which is git-ignored.
+    "upload": Source(
+        "upload",
+        "Your own spectrum images",
+        UPLOAD_DIR,
+        UPLOAD_DIR / "none.mgf",
+        UPLOAD_DIR / "none.csv",
+        UPLOAD_DIR / "none.csv",
+        None,
+    ),
 }
 LIBRARY_MGF = Path("data/ms_database/library.mgf")
 CANDIDATES_CSV = Path("data/candidates/candidates.csv")
 POCKETS_CSV = Path("data/proteins/pockets.csv")
+DETAILS_CSV = Path("outputs/identifications.csv")  # written by `biohack-identify`
+CALIBRATION_JSON = Path("outputs/confidence.json")  # `biohack-identify --calibrate`
+DENOVO_JSON = Path("outputs/denovo_eval.json")  # `python -m biohack.identify.denovo --evaluate`
 
 
 def source(key: str) -> Source:
@@ -84,6 +104,32 @@ def image_path(src: Source, name: str) -> Path:
     if name not in set(list_images(src)):
         raise FileNotFoundError(name)
     return src.images / name
+
+
+def save_upload(data: bytes, filename: str) -> str:
+    """Store one uploaded figure and return the name to open it under.
+
+    The bytes come from whoever has the page open, so the name is rebuilt
+    from scratch rather than trusted, and the format is taken from the
+    file's own first bytes rather than from its extension.
+    """
+    if not data:
+        raise ValueError("empty upload")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"file is larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    suffix = next((s for magic, s in _MAGIC.items() if data.startswith(magic)), None)
+    if suffix is None:
+        raise ValueError("not a PNG or JPEG image")
+
+    stem = "".join(c for c in Path(filename).stem if c.isalnum() or c in "-_")[:40] or "upload"
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"{stem}{suffix}"
+    count = 2
+    while (UPLOAD_DIR / name).exists():
+        name = f"{stem}-{count}{suffix}"
+        count += 1
+    (UPLOAD_DIR / name).write_bytes(data)
+    return name
 
 
 def read_mgf_text(path: Path) -> dict[str, dict]:
@@ -157,6 +203,33 @@ def submitted_targets(src: Source) -> list[dict[str, str]]:
     return _files.get(src.targets, read_csv)
 
 
+def _read_json(path: Path):
+    import json
+
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data.get("summary", data) if isinstance(data, dict) else data
+
+
+def answer_details(src: Source) -> dict[str, dict[str, str]]:
+    """Route, score and confidence tier of each submitted answer, if recorded."""
+    if src.key != "data":
+        return {}
+    return {row["spectrum_id"]: row for row in _files.get(DETAILS_CSV, read_csv)}
+
+
+def calibration() -> dict:
+    """Measured accuracy of each confidence tier, and of the formula ranking."""
+    from biohack.identify import confidence
+
+    return {
+        "tiers": _files.get(CALIBRATION_JSON, _read_json),
+        "formula": _files.get(DENOVO_JSON, _read_json),
+        "text": confidence.TIER_TEXT,
+    }
+
+
 def ids_for_image(src: Source, name: str) -> list[str]:
     """Spectrum IDs the submitted MGF holds for one image: `0578`, `0578a`..."""
     stem = Path(name).stem
@@ -186,8 +259,18 @@ def overview(src: Source) -> dict:
     named_smiles = sum(1 for r in structures.values() if r.get("smiles"))
     named_any = sum(1 for r in structures.values() if r.get("smiles") or r.get("inchikey14"))
 
+    details = answer_details(src)
+    tiers = Counter(details[sid]["tier"] for sid in structures if sid in details)
+    routes = Counter(details[sid]["source"] for sid in structures if sid in details)
+
     peak_counts.sort()
     return {
+        "confidence": {
+            "recorded": sum(tiers.values()),
+            "counts": dict(tiers),
+            "sources": dict(routes),
+            **calibration(),
+        },
         "source": src.key,
         "label": src.label,
         "images": len(images),
@@ -215,7 +298,7 @@ def overview(src: Source) -> dict:
 
 _trace_cache: OrderedDict[tuple[str, str], dict] = OrderedDict()
 _trace_lock = threading.Lock()
-TRACE_CACHE_SIZE = 64
+TRACE_CACHE_SIZE = 256
 
 
 def trace_image(src: Source, name: str) -> dict:
@@ -311,7 +394,15 @@ def spectrum_for(src: Source, spectrum_id: str) -> dict | None:
                 continue
             for s in result.get("spectra", []):
                 if s["id"] == spectrum_id:
-                    return {"metadata": s["metadata"], "peaks": s["peaks"], "from": "live"}
+                    labels = [
+                        label["value"]
+                        for panel in result.get("panels", [])
+                        if panel.get("spectrum_id") == spectrum_id
+                        for label in panel["labels"]
+                        if "stick_x" in label
+                    ]
+                    printed = [any(abs(mz - v) < 5e-4 for v in labels) for mz, _ in s["peaks"]]
+                    return {"metadata": s["metadata"], "peaks": s["peaks"], "from": "live", "printed": printed}
     entry = submitted_spectra(src).get(spectrum_id)
     if entry is None:
         return None
@@ -384,7 +475,12 @@ def status() -> dict:
     return {
         "reference": {"state": reference.state, "message": reference.message},
         "dependencies": checks,
-        "sources": {k: {"label": s.label, "available": s.images.is_dir()} for k, s in SOURCES.items()},
+        # The upload folder is offered even when empty: it is where a figure
+        # the viewer's user drops in will land.
+        "sources": {
+            k: {"label": s.label, "available": s.images.is_dir() or k == "upload", "uploads": k == "upload"}
+            for k, s in SOURCES.items()
+        },
     }
 
 
@@ -526,7 +622,79 @@ def _run_identifier(spectrum: dict) -> dict:
     decision = pipeline._identify_one(query, search, library, candidates)
     out["decision"] = asdict(decision)
     out["decision_svg"] = molecule_svg(decision.smiles)
+    out["confidence"] = _confidence_of(decision, stated)
+    out["explanation"] = _explain(decision, query, best, library)
     return out
+
+
+def _confidence_of(decision, stated: bool) -> dict:
+    from biohack.identify import confidence
+
+    name = confidence.tier(decision.source, decision.score, stated)
+    measured = ((calibration().get("tiers") or {}).get("tiers") or {}).get(name)
+    return {"tier": name, "text": confidence.TIER_TEXT[name], "measured": measured}
+
+
+def _explain(decision, query, best, library) -> dict | None:
+    """Which fragments of the answer's structure account for which peaks."""
+    if not decision.smiles:
+        return None
+    from biohack.identify.candidates import annotate_peaks
+
+    positive = query.positive
+    if positive is None:
+        if decision.source == "candidate":
+            hint = decision.note
+        else:
+            hint = str(library.adducts[best.index]) if best is not None else ""
+        positive = not hint.rstrip().endswith("-")
+    try:
+        result = annotate_peaks(decision.smiles, query.mz, query.intensity, query.precursor, positive)
+    except Exception as error:  # noqa: BLE001
+        return {"error": f"{type(error).__name__}: {error}"}
+    result["positive"] = positive
+    return result
+
+
+def denovo(src: Source, spectrum_id: str) -> dict:
+    """What the spectrum says with no library and no candidate list."""
+    spectrum = spectrum_for(src, spectrum_id)
+    if spectrum is None or not spectrum["peaks"]:
+        return {"id": spectrum_id, "error": "no peaks for this spectrum"}
+    try:
+        import numpy as np
+
+        from biohack.identify import denovo as engine
+        from biohack.identify.pipeline import query_from_block
+    except Exception as error:  # noqa: BLE001
+        return {"id": spectrum_id, "error": f"{type(error).__name__}: {error}"}
+
+    meta = spectrum["metadata"]
+    mz = np.array([p[0] for p in spectrum["peaks"]], float)
+    intensity = np.array([p[1] for p in spectrum["peaks"]], float)
+    printed = np.array(spectrum.get("printed") or [False] * mz.size, bool)
+    query = query_from_block(meta, mz, intensity)  # sorts by m/z
+    if query.precursor is None:
+        return {"id": spectrum_id, "error": "no precursor"}
+    started = time.perf_counter()
+    result = engine.analyse(
+        engine.DenovoQuery(
+            precursor=query.precursor,
+            precursor_text=(meta.get("PEPMASS", "").split() or [f"{query.precursor:.4f}"])[0],
+            stated=query.precursor_stated,
+            positive=query.positive,
+            adduct=meta.get("ADDUCT", ""),
+            formula=query.formula,
+            mz=query.mz,
+            intensity=query.intensity,
+            printed=printed[np.argsort(mz)],
+        )
+    )
+    result["id"] = spectrum_id
+    result["peaks_from"] = spectrum["from"]
+    result["seconds"] = round(time.perf_counter() - started, 2)
+    result["evaluation"] = calibration().get("formula")
+    return result
 
 
 # ---------------------------------------------------------------- binders

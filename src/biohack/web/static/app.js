@@ -25,6 +25,7 @@ const state = {
   loadTimer: null,
   selectTimer: null,
   spy: null,
+  prefetched: new Set(),
 };
 
 const DEMO = { source: "example", image: "0004.png" }; // invented data, safe on screen
@@ -36,6 +37,19 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (x, d = 4) => (x === null || x === undefined || Number.isNaN(+x) ? "–" : Number(x).toFixed(d));
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "–");
 const num = (n) => Number(n).toLocaleString();
+
+// Confidence tiers: status colours, always shown with a word and a shape so colour is never alone.
+const TIER = {
+  high: { label: "High", color: "--good", icon: "●" },
+  medium: { label: "Medium", color: "--warn", icon: "◐" },
+  low: { label: "Low", color: "--bad", icon: "○" },
+  none: { label: "No answer", color: "--text-tertiary", icon: "–" },
+};
+function tierBadge(name, measured) {
+  const t = TIER[name] || TIER.none;
+  const tip = measured && measured.n ? ` data-tip="${esc(`<b>${t.label} confidence</b><br>right ${pct(measured.correct, measured.n)} of the time<br>in ${measured.n} held-out trials`)}"` : "";
+  return `<span class="tier" style="--tier:var(${t.color})"${tip}><i aria-hidden="true">${t.icon}</i>${t.label}</span>`;
+}
 
 async function api(path, params = {}) {
   const query = new URLSearchParams({ source: state.source, ...params });
@@ -121,17 +135,22 @@ function stickChart(series, { height = 230, labelTop = 5 } = {}) {
   for (const s of series) {
     const max = Math.max(...s.peaks.map((p) => p[1]), 1e-9);
     const sign = s.down ? -1 : 1;
-    const top = [...s.peaks].sort((a, b) => b[1] - a[1]).slice(0, labelTop);
-    for (const [mz, inten] of s.peaks) {
+    // Optional per-peak styling: s.marks[i] = { cls, label, tip }.
+    const order = s.peaks.map((p, i) => i).sort((a, b) => s.peaks[b][1] - s.peaks[a][1]);
+    const top = s.marks ? order.filter((i) => s.marks[i]?.label).slice(0, labelTop) : order.slice(0, labelTop);
+    s.peaks.forEach(([mz, inten], i) => {
       const rel = inten / max;
       const y = zero - sign * Math.max(rel * half, 1.5);
-      const tip = `<b>${esc(s.name)}</b><br>m/z ${fmt(mz)}<br>intensity ${fmt(rel * 100, 1)}%`;
+      const mark = s.marks?.[i];
+      const tip = `<b>${esc(s.name)}</b><br>m/z ${fmt(mz)}<br>intensity ${fmt(rel * 100, 1)}%${mark?.tip ? `<br>${mark.tip}` : ""}`;
       svg += `<line class="hit" x1="${x(mz)}" x2="${x(mz)}" y1="${zero}" y2="${y}" data-tip="${esc(tip)}"/>`;
-      svg += `<line class="${s.cls}" x1="${x(mz)}" x2="${x(mz)}" y1="${zero}" y2="${y}"/>`;
-    }
-    for (const [mz, inten] of top) {
+      svg += `<line class="${mark?.cls || s.cls}" x1="${x(mz)}" x2="${x(mz)}" y1="${zero}" y2="${y}"/>`;
+    });
+    for (const i of top) {
+      const [mz, inten] = s.peaks[i];
       const y = zero - sign * ((inten / max) * half + 6);
-      svg += `<text class="lbl" x="${x(mz)}" y="${s.down ? y + 10 : y}" text-anchor="middle">${mz.toFixed(2)}</text>`;
+      const text = s.marks?.[i]?.label ?? mz.toFixed(2);
+      svg += `<text class="lbl" x="${x(mz)}" y="${s.down ? y + 10 : y}" text-anchor="middle">${esc(text)}</text>`;
     }
   }
   svg += `<line class="axisline" x1="${m.l}" x2="${W - m.r}" y1="${zero}" y2="${zero}"/>`;
@@ -267,9 +286,40 @@ async function renderOverview() {
       </li>`).join("");
     steps.forEach((s, i) => countUp($(`[data-count="${i}"]`), s.value, s.suffix || ""));
     $("#field-chart").innerHTML = barChart(o.fields, o.spectra);
+    $("#confidence-body").innerHTML = confidenceSummary(o.confidence, o.structures_rows);
   } catch (error) {
     $("#funnel").innerHTML = `<li class="banner err">${esc(error.message)}</li>`;
   }
+}
+
+/** How many answers sit in each tier, and how often each tier was right when tested. */
+function confidenceSummary(c, total) {
+  if (!c || !c.recorded) {
+    return `<p class="hint">No confidence tiers recorded for this source. <code>uv run biohack-identify</code> writes them to <code>outputs/identifications.csv</code>; <code>--calibrate</code> measures each tier.</p>`;
+  }
+  const measured = c.tiers?.tiers || {};
+  const order = ["high", "medium", "low", "none"];
+  const max = Math.max(...order.map((k) => c.counts[k] || 0), 1);
+  let expected = 0, covered = 0;
+  const rows = order.map((k) => {
+    const count = c.counts[k] || 0, m = measured[k], t = TIER[k];
+    if (m && m.n && count) { expected += count * m.accuracy; covered += count; }
+    const w = Math.max(count ? 1.5 : 0, (100 * count) / max);
+    const tip = `<b>${t.label}</b>: ${num(count)} of ${num(total)} answers${m && m.n ? `<br>right ${pct(m.correct, m.n)} of the time in ${m.n} held-out trials` : ""}`;
+    return `<div class="conf-row" data-tip="${esc(tip)}">
+      ${tierBadge(k)}
+      <span class="conf-track"><span class="conf-bar" style="width:${w}%;background:var(${t.color})"></span></span>
+      <span class="conf-count">${num(count)}</span>
+      <span class="conf-acc">${m && m.n && k !== "none" ? `right <b>${pct(m.correct, m.n)}</b> <small>of ${m.n} tests</small>` : k === "none" ? "" : `<small>not measured</small>`}</span>
+    </div>`;
+  }).join("");
+  const text = order.filter((k) => k !== "none").map((k) => `<dt>${tierBadge(k)}</dt><dd>${esc(c.text[k])}</dd>`).join("");
+  const f = c.formula;
+  return `<div class="conf-rows" role="table" aria-label="Answers by confidence tier">${rows}</div>
+    ${covered ? `<p class="conf-expected">Weighting each tier by how often it was right suggests about <b>${num(Math.round(expected))}</b> of the ${num(c.recorded)} answers are correct. That's an estimate, not a score.</p>` : ""}
+    <dl class="tier-key">${text}</dl>
+    <p class="hint">Measured with <code>biohack-identify --calibrate</code>: library spectra the search can't see, degraded the way our images degrade a spectrum, each tested with and without a printed precursor. The candidate route was right 13–31% of the time whatever it scored, so no candidate answer ranks above Low.</p>
+    ${f ? `<div class="banner ok"><div><b>No database at all:</b> from the precursor mass and fragments alone, the true molecular formula ranks first for <b>${pct(f.top1 * f.spectra, f.spectra)}</b> of ${f.spectra} held-out library spectra, and in the top five for ${pct(f.top5 * f.spectra, f.spectra)}. See stage 5 of any spectrum.</div></div>` : ""}`;
 }
 
 // =====================================================================
@@ -288,7 +338,14 @@ async function loadImages() {
 
 function visibleImages() {
   const filter = $("#filter").value.trim().toLowerCase();
-  return state.images.filter((im) => im.name.toLowerCase().includes(filter));
+  const tier = $("#tier-filter").value;
+  return state.images.filter((im) => im.name.toLowerCase().includes(filter) && (!tier || (im.tiers || []).includes(tier)));
+}
+
+/** The image's weakest answer decides its marker: one shaky panel makes the image shaky. */
+function imageTier(im) {
+  const tiers = (im.tiers || []).filter(Boolean);
+  return ["none", "low", "medium", "high"].find((k) => tiers.includes(k)) || "";
 }
 
 function renderImageList() {
@@ -299,7 +356,9 @@ function renderImageList() {
     .map((im) => {
       const tag = im.ids.length > 1 ? `<span class="tag">${im.ids.length} panels</span>` : im.ids.length ? "" : `<span class="tag">no MGF</span>`;
       const sel = im.name === state.image;
-      return `<button type="button" role="option" aria-selected="${sel}" data-name="${esc(im.name)}" tabindex="${sel ? 0 : -1}">${esc(im.name)}${tag}</button>`;
+      const tier = imageTier(im), t = TIER[tier];
+      const mark = t ? `<i class="tier-dot" style="--tier:var(${t.color})" title="${esc(t.label)} confidence" aria-label="${esc(t.label)} confidence">${t.icon}</i>` : "";
+      return `<button type="button" role="option" aria-selected="${sel}" data-name="${esc(im.name)}" tabindex="${sel ? 0 : -1}">${mark}${esc(im.name)}${tag}</button>`;
     })
     .join("");
   $(`#image-list [aria-selected="true"]`)?.scrollIntoView({ block: "nearest" });
@@ -349,6 +408,7 @@ async function selectImage(name) {
     const ids = trace.live ? trace.spectra.map((s) => s.id) : Object.keys(trace.submitted);
     state.spectrumId = ids[0] || null;
     renderStages();
+    prefetchNeighbours(name);
   } catch (error) {
     if (state.image === name) $("#stages").innerHTML = `<div class="card"><div class="banner err"><div>${esc(error.message)}</div></div></div>`;
   } finally {
@@ -356,27 +416,81 @@ async function selectImage(name) {
   }
 }
 
+const EXTRACT_STEPS = ["straighten", "find panels & axes", "read tick numbers", "measure sticks", "read labels & header", "write MGF"];
+
 function showLoading(name) {
   clearInterval(state.loadTimer);
   state.spy?.disconnect();
   $("#stage-nav").hidden = false;
   $("#stage-nav-title").textContent = name;
-  $$("#stage-nav a").forEach((a) => a.classList.remove("active"));
+  $$("#stage-nav a").forEach((a) => a.classList.toggle("active", a.dataset.stage === "1"));
   const started = performance.now();
+  const url = `/api/image?${new URLSearchParams({ source: state.source, name })}`;
+  // The figure is on screen immediately; only the overlay waits for OCR.
   $("#stages").innerHTML = `
-    <div class="card loading-card">
-      <div class="loading-head"><span class="spinner" aria-hidden="true"></span>
-        <div><b>Running the extractor on <code>${esc(name)}</code></b>
-        <div class="hint" style="margin:0">OCR takes several seconds on a first run; results are cached afterwards. <span id="elapsed">0.0 s</span></div></div>
+    <section class="card stage" id="stage-1">
+      ${stageHead(1, "Image, panels and sticks", `<span id="elapsed">0.0 s</span>`)}
+      <p class="stage-sub">Reading the figure. The overlay appears as soon as the extractor finishes.</p>
+      <div class="image-stage">
+        <div class="loading-steps" aria-hidden="true">${EXTRACT_STEPS.map((s) => `<span>${esc(s)}</span>`).join("")}</div>
+        <div class="image-wrap scanning"><img src="${url}" alt="Spectrum figure ${esc(name)}"><div class="scanline"></div></div>
       </div>
-      <div class="loading-steps"><span>find panels &amp; axes</span><span>read tick numbers</span><span>measure sticks</span><span>read labels &amp; header</span><span>write MGF</span></div>
-      <div class="skeleton" style="height:320px"></div>
-    </div>
-    <div class="card"><div class="skeleton" style="height:22px;width:40%;margin-bottom:14px"></div><div class="skeleton" style="height:140px"></div></div>`;
+    </section>
+    <div class="card"><div class="skeleton" style="height:20px;width:35%;margin-bottom:14px"></div><div class="skeleton" style="height:120px"></div></div>`;
   state.loadTimer = setInterval(() => {
     const el = $("#elapsed");
     if (el) el.textContent = `${((performance.now() - started) / 1000).toFixed(1)} s`;
   }, 100);
+}
+
+/** Warm the server's cache for the images either side, so stepping is instant. */
+function prefetchNeighbours(name) {
+  const shown = visibleImages();
+  const i = shown.findIndex((im) => im.name === name);
+  if (i < 0) return;
+  for (const next of [shown[i + 1], shown[i - 1]]) {
+    if (!next || state.prefetched.has(state.source + next.name)) continue;
+    state.prefetched.add(state.source + next.name);
+    const query = new URLSearchParams({ source: state.source, name: next.name });
+    fetch(`/api/trace?${query}`).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------
+// Upload: the viewer's user drops in a figure of their own, and it goes
+// through exactly the same pipeline as the challenge images.
+// ---------------------------------------------------------------------
+
+async function uploadFiles(files) {
+  const images = [...files].filter((f) => /\.(png|jpe?g)$/i.test(f.name));
+  if (!images.length) {
+    setUploadNote("Only PNG and JPEG figures can be read.", true);
+    return;
+  }
+  setUploadNote(`Uploading ${images.length} image${images.length > 1 ? "" : ""}…`);
+  let first = null;
+  for (const file of images) {
+    try {
+      const response = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || response.statusText);
+      first = first || body.name;
+    } catch (error) {
+      setUploadNote(error.message, true);
+      return;
+    }
+  }
+  setUploadNote("");
+  if (state.source !== "upload") setSource("upload", { quiet: true });
+  await loadImages();
+  if (first) selectImage(first);
+}
+
+function setUploadNote(text, bad = false) {
+  const note = $("#upload-note");
+  if (!note) return;
+  note.textContent = text;
+  note.classList.toggle("bad", bad);
 }
 
 function stageHead(n, title, meta = "") {
@@ -410,10 +524,14 @@ function renderStages() {
   html += `<section class="card stage" id="stage-4">${stageHead(4, "Identification", "")}
     <p class="stage-sub">Library search first; candidate structures if nothing in the library convinces.</p>
     <div id="identify-body"><div class="skeleton" style="height:180px"></div></div></section>`;
+  html += `<section class="card stage" id="stage-5">${stageHead(5, "Without any database", "formula first")}
+    <p class="stage-sub">What this spectrum says with no library and no candidate list: the molecular formula from the precursor, checked against the fragments. This is the first step for a molecule nobody has measured before.</p>
+    <div id="denovo-body"><div class="skeleton" style="height:160px"></div></div></section>`;
 
   $("#stages").innerHTML = html;
   setupScrollSpy();
   loadIdentification();
+  loadDenovo();
 }
 
 function overlaySvg(t) {
@@ -597,6 +715,13 @@ function renderIdentification() {
     <li class="final"><span class="dot">→</span><div class="body">Answer <span class="badge ${esc(d.source)}">${esc(d.source)}</span> · score ${fmt(d.score, 3)}${d.note ? ` · <span class="smiles">${esc(d.note)}</span>` : ""}</div></li>
   </ol>`;
 
+  if (r.confidence) {
+    const c = r.confidence, m = c.measured;
+    html += `<div class="conf-callout" style="--tier:var(${(TIER[c.tier] || TIER.none).color})">
+      ${tierBadge(c.tier, m)}<div><b>${esc(c.text)}.</b> ${m && m.n ? `Answers like this were right <b>${pct(m.correct, m.n)}</b> of the time in ${m.n} held-out tests.` : "Run <code>biohack-identify --calibrate</code> to measure this tier."}</div>
+    </div>`;
+  }
+
   html += `<div class="result-row"><div>${molBox(r.decision_svg, "No call")}
       <p class="smiles" style="margin:8px 0 2px">${esc(d.smiles) || "no call"}</p>
       <p class="smiles" style="margin:0">InChIKey14 ${esc(d.inchikey14) || "–"}</p>
@@ -621,8 +746,97 @@ function renderIdentification() {
     </tbody></table></div>`;
   }
 
+  html += explanationSection(r);
+
   $("#identify-body").innerHTML = html;
   renderMirror();
+}
+
+/** Which fragments of the chosen structure account for which peaks. */
+function explanationSection(r) {
+  const e = r.explanation;
+  if (!e) return "";
+  if (e.error) return `<h3>Why this structure</h3><div class="banner err"><div>${esc(e.error)}</div></div>`;
+  const peaks = e.peaks.map((p) => [p.mz, p.intensity]);
+  const marks = e.peaks.map((p) => p.explained
+    ? {
+        cls: "stick-q",
+        label: p.kind === "precursor" ? "precursor" : p.ion || p.mz.toFixed(2),
+        tip: p.kind === "precursor" ? "the unbroken precursor" : `<b>${esc(p.ion)}</b> predicted ${fmt(p.predicted_mz)}<br>${p.bonds_broken} bond${p.bonds_broken > 1 ? "s" : ""} broken${p.hydrogen_shift ? `, ${p.hydrogen_shift > 0 ? "+" : ""}${p.hydrogen_shift} H moved` : ""}<br><span class="smiles">${esc(p.fragment)}</span>`,
+      }
+    : { cls: "stick-u", label: null, tip: "no predicted fragment within ±" + e.tolerance_da + " Da" });
+  const rows = e.peaks
+    .map((p, i) => ({ ...p, i }))
+    .filter((p) => p.kind === "fragment")
+    .sort((a, b) => b.intensity - a.intensity)
+    .slice(0, 12);
+  const n = e.peaks.filter((p) => p.explained).length;
+  return `<h3>Why this structure · its fragments against the peaks</h3>
+    <p class="hint">The answer's structure is broken one or two bonds at a time (${num(e.fragments_predicted)} distinct fragments), and each peak is matched to a fragment within ±${e.tolerance_da} Da, the same rule the candidate score uses. Matched peaks are labelled with the fragment ion's formula; hover for the bonds broken.</p>
+    <div class="stat-row">
+      <div class="stat"><div class="k">Intensity explained</div><div class="v">${fmt(e.explained_fraction * 100, 0)}%</div></div>
+      <div class="stat"><div class="k">Peaks explained</div><div class="v">${n} / ${e.peaks.length}</div></div>
+      <div class="stat"><div class="k">Fragments predicted</div><div class="v">${num(e.fragments_predicted)}</div></div>
+    </div>
+    ${legend([["Explained by a fragment of the answer", "--series-1"], ["Not explained", "--text-tertiary"]])}
+    ${stickChart([{ peaks, cls: "stick-q", name: "extracted", marks }], { height: 260, labelTop: 6 })}
+    ${rows.length ? `<div class="scroll" style="margin-top:12px"><table>
+      <thead><tr><th class="num">m/z</th><th class="num">intensity</th><th>fragment ion</th><th class="num">error Da</th><th class="num">bonds</th><th class="num">H moved</th><th>fragment</th></tr></thead><tbody>
+      ${rows.map((p) => `<tr><td class="num">${fmt(p.mz)}</td><td class="num">${fmt(p.intensity * 100, 1)}%</td><td>${esc(p.ion)}</td><td class="num">${fmt(p.error_da, 3)}</td><td class="num">${p.bonds_broken}</td><td class="num">${p.hydrogen_shift}</td><td class="smiles">${esc(p.fragment)}</td></tr>`).join("")}
+    </tbody></table></div>` : ""}
+    <p class="hint" style="margin-top:10px">This shows the peaks are <i>consistent</i> with the structure. It can't say the structure would give these intensities: cutting bonds predicts which fragments may appear, not how strongly, and misses rearrangements.</p>`;
+}
+
+// =====================================================================
+// Explorer: stage 5, no database
+// =====================================================================
+
+async function loadDenovo() {
+  const id = state.spectrumId;
+  const body = $("#denovo-body");
+  if (!body) return;
+  if (!id) { body.innerHTML = `<p class="hint">No spectrum.</p>`; return; }
+  body.innerHTML = `<div class="skeleton" style="height:160px"></div>`;
+  try {
+    const r = await api("/api/denovo", { id });
+    if (state.spectrumId !== id || !$("#denovo-body")) return;
+    $("#denovo-body").innerHTML = denovoSection(r);
+  } catch (error) {
+    body.innerHTML = `<div class="banner err"><div>${esc(error.message)}</div></div>`;
+  }
+}
+
+function denovoSection(r) {
+  if (r.error) return `<div class="banner warn"><div>${esc(r.error)}</div></div>`;
+  const ev = r.evaluation;
+  const best = r.formulas[0];
+  let html = `<ol class="timeline">
+    <li class="pass"><span class="dot">1</span><div class="body">${r.anchored_on_printed_formula
+      ? `No precursor printed, but the figure prints <b>${esc(r.printed_formula)}</b>, so that formula is the anchor.`
+      : `Precursor <b>${fmt(r.precursor)}</b> ${r.precursor_stated ? "as printed" : "<b>guessed</b> from the heaviest peak, so treat these formulas loosely"}, ±${fmt(r.tolerance_da * 1000, 1)} mDa, as ${r.adducts_tried.map(esc).join(" or ")}.`}
+      <b>${num(r.formulas_considered)}</b> compositions of C, H, N, O, P, S, F, Cl, Br fit and pass the chemistry rules (whole number of rings plus double bonds; element ratios seen in real molecules).</div></li>
+    <li class="pass"><span class="dot">2</span><div class="body">Each formula is scored by how much fragment intensity it can explain as sub-formulas, using ${r.peaks_used} peaks (${esc(r.fragments_from)}), with a small penalty for rare elements and for the second adduct.</div></li>
+    ${r.printed_formula && !r.anchored_on_printed_formula ? `<li class="${r.printed_formula_rank === 1 ? "pass" : "fail"}"><span class="dot">${r.printed_formula_rank === 1 ? "✓" : "?"}</span><div class="body">The figure prints <b>${esc(r.printed_formula)}</b>: ${r.printed_formula_rank ? `ranked <b>#${r.printed_formula_rank}</b> here, without being told` : "not in the shortlist"}.</div></li>` : ""}
+    <li class="final"><span class="dot">→</span><div class="body">${best ? `Best formula <b>${esc(best.formula)}</b> as ${esc(best.adduct)} · ${fmt(best.explained * 100, 0)}% of fragment intensity explained` : "No formula fits."}</div></li>
+  </ol>`;
+
+  if (r.formulas.length) {
+    html += `<div class="grid2"><div><h3 style="margin-top:0">Formula shortlist</h3><div class="scroll"><table>
+      <thead><tr><th>#</th><th>formula</th><th>ion</th><th class="num">error ppm</th><th class="num">RDBE</th><th class="num">explained</th></tr></thead><tbody>
+      ${r.formulas.map((f, i) => `<tr${r.printed_formula_rank === i + 1 ? ` class="selected"` : ""}><td>${i + 1}</td><td>${esc(f.formula)}</td><td>${esc(f.adduct)}</td><td class="num">${fmt(f.error_ppm, 1)}</td><td class="num">${fmt(f.rdbe, 0)}</td><td class="num">${fmt(f.explained * 100, 0)}%</td></tr>`).join("")}
+      </tbody></table></div></div>`;
+    const t = r.tree;
+    const nodes = (t?.nodes || []).filter((n) => n.mz !== null);
+    html += `<div><h3 style="margin-top:0">Fragments of ${esc(best.formula)}</h3><div class="scroll"><table>
+      <thead><tr><th class="num">m/z</th><th>ion formula</th><th>lost from precursor</th></tr></thead><tbody>
+      ${nodes.map((n) => `<tr><td class="num">${fmt(n.mz)}${n.exact ? "" : " <small>±px</small>"}</td><td>${n.formula ? esc(n.formula) : `<span class="hint">no sub-formula</span>`}</td><td>${n.loss ? `${esc(n.loss)}${n.loss_name ? ` <small>(${esc(n.loss_name)})</small>` : ""}` : ""}</td></tr>`).join("")}
+      </tbody></table></div></div></div>`;
+    if (t && t.edges.length) {
+      html += `<h3>Named losses linking the fragments</h3><div class="chips">${t.edges.map((e) => `<span class="chip">${e.from === null ? "precursor" : fmt(e.from, 2)} → ${fmt(e.to, 2)} · −${esc(e.loss)} <small>${esc(e.name)}</small></span>`).join("")}</div>`;
+    }
+  }
+  html += `<p class="hint" style="margin-top:12px">${ev ? `Tested on ${ev.spectra} held-out library spectra: the true formula ranked first ${pct(ev.top1 * ev.spectra, ev.spectra)} of the time, in the top five ${pct(ev.top5 * ev.spectra, ev.spectra)}. ` : ""}Formulas need exact masses: a printed label is good to under a millidalton, a peak measured from pixels only to tenths, so ${r.fragments_from === "printed labels only" ? "only printed labels were used here" : r.peaks_from === "live" ? "pixel-measured peaks count for less than they seem" : "which peaks were printed is only known from a live extractor run; open stage 1 to run it"}. The M+1/M+2 isotope pattern that would confirm Cl, Br or S isn't on MS/MS figures. Next would come substructures from the losses, then candidate structures built to fit, then a check that they fit the binding pocket.</p>`;
+  return html;
 }
 
 function renderMirror() {
@@ -1077,6 +1291,7 @@ document.addEventListener("click", (event) => {
     $("#stage-3").outerHTML = peaksCard(state.trace);
     setupScrollSpy();
     $("#identify-body").innerHTML = `<div class="skeleton" style="height:180px"></div>`;
+    loadDenovo();
     return loadIdentification();
   }
 
@@ -1154,6 +1369,32 @@ document.addEventListener("change", (event) => {
 });
 
 $("#filter").addEventListener("input", renderImageList);
+$("#upload-btn").addEventListener("click", () => $("#upload-input").click());
+$("#upload-input").addEventListener("change", (event) => {
+  uploadFiles(event.target.files);
+  event.target.value = "";
+});
+// Drop a figure anywhere on the explorer.
+const explorer = $("#tab-explorer");
+for (const type of ["dragenter", "dragover"]) {
+  explorer.addEventListener(type, (event) => {
+    if (![...event.dataTransfer.types].includes("Files")) return;
+    event.preventDefault();
+    explorer.classList.add("dropping");
+  });
+}
+for (const type of ["dragleave", "drop"]) {
+  explorer.addEventListener(type, (event) => {
+    if (type === "dragleave" && explorer.contains(event.relatedTarget)) return;
+    explorer.classList.remove("dropping");
+  });
+}
+explorer.addEventListener("drop", (event) => {
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  uploadFiles(event.dataTransfer.files);
+});
+$("#tier-filter").addEventListener("change", renderImageList);
 $("#pose-dialog").addEventListener("close", () => { state.bigViewer?.destroy(); state.bigViewer = null; });
 $("#pose-dialog").addEventListener("click", (event) => { if (event.target.id === "pose-dialog") event.target.close(); });
 $("#source").addEventListener("change", (event) => setSource(event.target.value));

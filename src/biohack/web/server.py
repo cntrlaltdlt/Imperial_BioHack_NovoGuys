@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +49,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(route(src, query))
         except (KeyError, FileNotFoundError) as error:
             return self._error(HTTPStatus.NOT_FOUND, str(error))
+        except Exception as error:  # noqa: BLE001 - report it to the page
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(error).__name__}: {error}")
+
+    def do_POST(self) -> None:  # noqa: N802 - name fixed by BaseHTTPRequestHandler
+        """Accept one uploaded figure: the raw file bytes, name in the query."""
+        url = urlparse(self.path)
+        if url.path != "/api/upload":
+            return self._error(HTTPStatus.NOT_FOUND, "no such page")
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > backend.MAX_UPLOAD_BYTES:
+                return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "file is too large")
+            name = backend.save_upload(self.rfile.read(length), query.get("name", "upload"))
+            return self._json({"source": "upload", "name": name})
+        except ValueError as error:
+            return self._error(HTTPStatus.BAD_REQUEST, str(error))
         except Exception as error:  # noqa: BLE001 - report it to the page
             return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(error).__name__}: {error}")
 
@@ -97,18 +115,43 @@ def _jsonable(value):
     return str(value)
 
 
+def _images(src):
+    """Every image, its spectrum IDs, and the confidence tier of each answer."""
+    details = backend.answer_details(src)
+    images = []
+    for name in backend.list_images(src):
+        ids = backend.ids_for_image(src, name)
+        images.append({"name": name, "ids": ids, "tiers": [details.get(i, {}).get("tier", "") for i in ids]})
+    return {"images": images}
+
+
 API = {
     "/api/overview": lambda src, q: backend.overview(src),
-    "/api/images": lambda src, q: {
-        "images": [
-            {"name": name, "ids": backend.ids_for_image(src, name)} for name in backend.list_images(src)
-        ]
-    },
+    "/api/images": lambda src, q: _images(src),
     "/api/trace": lambda src, q: backend.trace_image(src, q.get("name", "")),
     "/api/identify": lambda src, q: backend.identify(src, q.get("id", "")),
+    "/api/denovo": lambda src, q: backend.denovo(src, q.get("id", "")),
     "/api/binders": lambda src, q: backend.binders(src),
     "/api/poses": lambda src, q: backend.poses(src),
 }
+
+
+def _warm_in_background() -> None:
+    """Extract the example figures now, so the demo opens instantly later.
+
+    One worker thread, lowest priority work: the first page view should not
+    wait behind it, and a failure here is not worth a message.
+    """
+
+    def warm() -> None:
+        src = backend.source("example")
+        for name in backend.list_images(src):
+            try:
+                backend.trace_image(src, name)
+            except Exception:  # noqa: BLE001 - warming is best effort
+                return
+
+    threading.Thread(target=warm, daemon=True).start()
 
 
 def main() -> None:
@@ -117,10 +160,13 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-library", action="store_true", help="skip loading the reference library")
     parser.add_argument("--open", action="store_true", help="open the page in a browser")
+    parser.add_argument("--no-warm", action="store_true", help="skip extracting the example figures at startup")
     arguments = parser.parse_args()
 
     if not arguments.no_library:
         backend.reference.start()
+    if not arguments.no_warm:
+        _warm_in_background()
     server = ThreadingHTTPServer((arguments.host, arguments.port), Handler)
     url = f"http://{arguments.host}:{arguments.port}/"
     print(f"biohack viewer on {url}  (Ctrl+C to stop)", flush=True)

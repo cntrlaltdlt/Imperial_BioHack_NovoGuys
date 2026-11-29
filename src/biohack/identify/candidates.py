@@ -135,17 +135,8 @@ def neutral_masses(precursor: float, positive: bool | None) -> list[tuple[str, f
     return options
 
 
-@lru_cache(maxsize=4096)
-def fragment_masses(smiles: str) -> tuple[float, ...]:
-    """Masses of the fragments this molecule could break into.
-
-    Single bonds are cut one or two at a time; each resulting piece counts,
-    with a few hydrogens allowed to migrate across the break.
-    """
-    molecule = Chem.MolFromSmiles(smiles)
-    if molecule is None:
-        return ()
-
+def _cuts(molecule) -> list[tuple[int, ...]]:
+    """Bond sets to break: single acyclic bonds one or two at a time, ring bonds in pairs."""
     breakable = [
         bond.GetIdx()
         for bond in molecule.GetBonds()
@@ -171,6 +162,21 @@ def fragment_masses(smiles: str) -> tuple[float, ...]:
             for i in range(len(ring_bonds))
             for j in range(i + 1, len(ring_bonds))
         ]
+    return cuts
+
+
+@lru_cache(maxsize=4096)
+def fragment_masses(smiles: str) -> tuple[float, ...]:
+    """Masses of the fragments this molecule could break into.
+
+    Single bonds are cut one or two at a time; each resulting piece counts,
+    with a few hydrogens allowed to migrate across the break.
+    """
+    molecule = Chem.MolFromSmiles(smiles)
+    if molecule is None:
+        return ()
+
+    cuts = _cuts(molecule)
 
     masses = set()
     for bond_indices in cuts:
@@ -230,6 +236,113 @@ def explain_peaks(
         explained |= np.abs(predicted[probe] - peak_mz) <= FRAGMENT_TOLERANCE
     total = weights.sum()
     return float(weights[explained].sum() / total) if total > 0 else 0.0
+
+
+@lru_cache(maxsize=256)
+def fragment_pieces(smiles: str) -> tuple[tuple[float, str, str, int], ...]:
+    """The fragments `fragment_masses` counts, with what each one is.
+
+    Returns (neutral mass, SMILES, formula, bonds broken) per distinct mass,
+    keeping the piece made by the fewest cuts. Only used to explain an
+    answer; scoring uses `fragment_masses`, which is the same enumeration.
+    """
+    molecule = Chem.MolFromSmiles(smiles)
+    if molecule is None:
+        return ()
+    best: dict[float, tuple[float, str, str, int]] = {}
+    for bond_indices in _cuts(molecule):
+        try:
+            pieces = Chem.GetMolFrags(
+                Chem.FragmentOnBonds(molecule, list(bond_indices), addDummies=False),
+                asMols=True,
+                sanitizeFrags=False,
+            )
+        except Exception:  # noqa: BLE001
+            continue
+        if len(pieces) < 2:
+            continue
+        for piece in pieces:
+            try:
+                mass = round(ExactMolWt(piece), 3)
+            except Exception:  # noqa: BLE001
+                continue
+            if mass in best and best[mass][3] <= len(bond_indices):
+                continue
+            try:
+                piece.UpdatePropertyCache(strict=False)
+                formula = _normalise_formula(CalcMolFormula(piece))
+                text = Chem.MolToSmiles(piece)
+            except Exception:  # noqa: BLE001
+                formula, text = "", ""
+            best[mass] = (mass, text, formula, len(bond_indices))
+    return tuple(sorted(best.values()))
+
+
+def ion_formula(neutral: str, hydrogens: int, positive: bool) -> str:
+    """Formula of the ion: a neutral piece with hydrogens added or removed, Hill order."""
+    if not neutral:
+        return ""
+    counts = _element_counts(neutral)
+    counts["H"] = counts.get("H", 0) + hydrogens
+    if counts["H"] < 0:
+        return ""
+    order = ["C", "H"] + sorted(e for e in counts if e not in ("C", "H"))
+    text = "".join(f"{e}{counts[e] if counts[e] != 1 else ''}" for e in order if counts.get(e))
+    return text + ("+" if positive else "-")
+
+
+def annotate_peaks(
+    smiles: str,
+    peak_mz: np.ndarray,
+    peak_intensity: np.ndarray,
+    precursor: float | None,
+    positive: bool,
+) -> dict:
+    """Which predicted fragment accounts for each peak, as `explain_peaks` counts it.
+
+    The same matching rule and tolerance as the score, so the peaks marked
+    explained here are exactly the ones the score gave credit for.
+    """
+    pieces = fragment_pieces(smiles)
+    charge_shift = PROTON_MASS if positive else -PROTON_MASS
+    predicted = [
+        (mass + charge_shift + shift * HYDROGEN_MASS, piece_smiles, formula, cuts, shift)
+        for mass, piece_smiles, formula, cuts in pieces
+        for shift in HYDROGEN_SHIFTS
+    ]
+    weights = np.sqrt(np.asarray(peak_intensity, float))
+    rows = []
+    for mz, intensity in zip(peak_mz, peak_intensity):
+        row = {"mz": float(mz), "intensity": float(intensity), "explained": False}
+        if precursor is not None and abs(mz - precursor) <= FRAGMENT_TOLERANCE:
+            row.update(explained=True, kind="precursor")
+        else:
+            near = [p for p in predicted if abs(p[0] - mz) <= FRAGMENT_TOLERANCE]
+            if near:
+                # Prefer the simplest story: fewest cuts and hydrogen moves, then nearest mass.
+                mass, piece_smiles, formula, cuts, shift = min(
+                    near, key=lambda p: (p[3], abs(p[4]), abs(p[0] - mz))
+                )
+                row.update(
+                    explained=True,
+                    kind="fragment",
+                    predicted_mz=round(mass, 4),
+                    error_da=round(float(mz - mass), 4),
+                    fragment=piece_smiles,
+                    formula=formula,
+                    ion=ion_formula(formula, shift + (1 if positive else -1), positive),
+                    hydrogen_shift=shift,
+                    bonds_broken=cuts,
+                )
+        rows.append(row)
+    total = weights.sum()
+    explained = sum(w for w, r in zip(weights, rows) if r["explained"])
+    return {
+        "peaks": rows,
+        "explained_fraction": float(explained / total) if total > 0 else 0.0,
+        "fragments_predicted": len(pieces),
+        "tolerance_da": FRAGMENT_TOLERANCE,
+    }
 
 
 def best_candidate(
