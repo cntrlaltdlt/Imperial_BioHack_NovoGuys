@@ -20,7 +20,87 @@ from this repository; the sources are in the last section.
 
 ---
 
+## Read this aloud
+
+Bracketed lines are cues, not words to say. About 420 words, so roughly 2:50 at a
+natural pace; the slack is for the upload to finish. If you need to cut, drop the
+calibration paragraph.
+
+**[Overview tab on screen]**
+
+So — our collaborator sent us fifteen hundred pictures of mass spectra. Not data.
+Just pictures. And then stopped answering emails.
+
+This is what we built. It's running on this laptop right now, completely offline.
+
+Here are the numbers. Fifteen hundred and forty-five images went in. Two thousand
+spectra came out, because some of those pictures hold three stacked panels.
+Nineteen hundred and ninety-one of them got a molecule. And all five proteins got
+an answer.
+
+**[Explorer — click a figure, let the overlay land]**
+
+Let me show you one.
+
+Everything coloured here is what our extractor found. None of it was given to us.
+Green is the plot panel and its axis. Grey is each tick number it read along the
+bottom. Blue is every peak it measured. And orange is a printed label it matched
+to the right peak.
+
+**[scroll to the calibration]**
+
+The scale works in two passes. It reads the tick numbers to get roughly the right
+axis, then sharpens that using the printed labels, because those carry three to
+five decimal places. On this figure, the labels land within a few hundredths of a
+dalton.
+
+**[scroll to the MGF block]**
+
+And that becomes the spectrum we submit. The peaks — and only the header fields
+that were actually printed on the page. If the figure doesn't show a collision
+energy, we don't write one.
+
+**[scroll to identification]**
+
+Then we work out what the molecule is. Every spectrum is searched against a
+hundred and fifty-six thousand references. Above the line is what we read off the
+picture. Below it is the library match.
+
+When nothing in the library matches well, we take the fifteen hundred candidate
+structures, break them apart in software, and keep whichever one best explains the
+peaks we're seeing.
+
+**[back to Overview, "How sure are we?"]**
+
+We also grade our own answers — and we measured what each grade is actually worth.
+High is right about eighty percent of the time. Medium, sixty-seven. Low, twenty-one.
+We'd rather show you that than quote one big number.
+
+**[Explorer — drag your image onto the page]**
+
+You said you'd run this yourselves. So can anyone. Watch.
+
+**[while it runs]** Same extractor, same search. Nothing leaves the machine.
+
+**[Binders tab — drag a pocket to rotate it]**
+
+Last part. For the binders we rewrote the Vina scoring function in NumPy, so it
+installs anywhere with no system dependencies. Here's each protein with its top
+three guesses, docked into its pocket. Rank one is the pose in our submission.
+
+**[stay on the rotating pocket]**
+
+And the hard question — what if there were no library and no database at all?
+
+From the precursor and the fragments alone, we get the true molecular formula in
+first place about half the time, and in the top five about three quarters of the
+time. That's the honest place you'd start with a molecule nobody has ever seen.
+
+---
+
 ## Shot list
+
+The same script, cut to the clock, if you would rather rehearse against timings.
 
 | Time | What you do | What you say |
 | --- | --- | --- |
