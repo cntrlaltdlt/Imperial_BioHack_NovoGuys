@@ -651,37 +651,352 @@ function submittedRow(r) {
 // Binders
 // =====================================================================
 
+const RANK_COLOR = { 1: "--series-1", 2: "--series-2", 3: "--series-3" }; // validated all-pairs slots
+const viewers = new Map(); // target id -> PoseViewer
+
 async function renderBinders() {
   const box = $("#binder-cards");
-  box.innerHTML = [1, 2, 3].map(() => `<div class="card"><div class="skeleton" style="height:240px"></div></div>`).join("");
+  viewers.forEach((v) => v.destroy());
+  viewers.clear();
+  box.innerHTML = [1, 2, 3].map(() => `<div class="card"><div class="skeleton" style="height:320px"></div></div>`).join("");
   try {
-    const { targets } = await api("/api/binders");
+    const [{ targets }, poseData] = await Promise.all([
+      api("/api/binders"),
+      api("/api/poses").catch(() => ({ targets: [] })),
+    ]);
+    $("#poses-hint").innerHTML = poseData.missing
+      ? `<div class="banner warn"><div>${poseData.missing} of the ranked guesses have no pose on this machine yet. ${esc(poseData.hint || "")}</div></div>`
+      : "";
     if (!targets.length) {
       box.innerHTML = `<div class="card empty-state"><h2>No targets yet</h2><p><code>targets.csv</code> is empty and no pockets were found for this source.</p></div>`;
       return;
     }
-    box.innerHTML = targets.map((t) => {
-      const p = t.pocket;
-      const chips = p
-        ? `<div class="chips"><span class="chip">centre ${fmt(+p.centre_x, 1)}, ${fmt(+p.centre_y, 1)}, ${fmt(+p.centre_z, 1)} Å</span><span class="chip">box ${esc(p.size_x)} × ${esc(p.size_y)} × ${esc(p.size_z)} Å</span></div>`
-        : "";
-      const [top, ...rest] = t.guesses;
-      const pose = t.pose_file ? `<span class="chip ok pose" title="${esc(t.pose_file)}">pose ✓</span>` : `<span class="chip pose">no pose</span>`;
-      const topHtml = top
-        ? `<div class="top-guess">${molBox(top.svg, "Structure not drawn")}
-            <div><div class="rank-tag">Rank 1</div>
-              <a href="#" class="spec-link" data-goto="${esc(top.spectrum_id)}">${esc(top.spectrum_id)}</a>
-              <p class="smiles" style="margin:4px 0 0">${esc(top.smiles) || "structure not identified"}</p></div></div>`
-        : `<div class="banner warn"><div>No guesses yet. Docking fills this in.</div></div>`;
-      const restHtml = rest.length
-        ? `<div class="other-guesses">${rest.map((g) => `<div class="other-guess"><span class="r">#${esc(g.rank)}</span>${molBox(g.svg, "–")}
-            <div><a href="#" data-goto="${esc(g.spectrum_id)}">${esc(g.spectrum_id)}</a><div class="smiles">${esc((g.smiles || "").slice(0, 70)) || "not identified"}</div></div></div>`).join("")}</div>`
-        : "";
-      return `<article class="card binder"><div class="binder-head"><h2>Target ${esc(t.target_id)}</h2>${pose}</div>${chips}${topHtml}${restHtml}</article>`;
-    }).join("");
+    const scenes = new Map(poseData.targets.map((s) => [s.target_id, s]));
+    box.innerHTML = targets.map((t) => binderCard(t, scenes.get(t.target_id))).join("");
+    for (const t of targets) {
+      const scene = scenes.get(t.target_id);
+      const canvas = $(`#viewer-${CSS.escape(t.target_id)}`);
+      if (scene && canvas && scene.poses.some((p) => p.atoms)) viewers.set(t.target_id, new PoseViewer(canvas, scene));
+    }
   } catch (error) {
     box.innerHTML = `<div class="card"><div class="banner err"><div>${esc(error.message)}</div></div></div>`;
   }
+}
+
+function binderCard(t, scene) {
+  const p = t.pocket;
+  const chips = p
+    ? `<div class="chips"><span class="chip">pocket centre ${fmt(+p.centre_x, 1)}, ${fmt(+p.centre_y, 1)}, ${fmt(+p.centre_z, 1)} Å</span><span class="chip">box ${esc(p.size_x)} × ${esc(p.size_y)} × ${esc(p.size_z)} Å</span></div>`
+    : "";
+  const poseBy = new Map((scene?.poses || []).map((x) => [String(x.rank), x]));
+  const hasPoses = scene && scene.poses.some((x) => x.atoms);
+  const viewer = hasPoses
+    ? `<div class="viewer" data-target="${esc(t.target_id)}">
+        <canvas id="viewer-${esc(t.target_id)}" tabindex="0" role="img"
+          aria-label="Target ${esc(t.target_id)}: docked poses of the top guesses in the binding pocket. Drag or use arrow keys to rotate, scroll to zoom."></canvas>
+        <div class="viewer-tools">
+          <button type="button" class="icon-btn sm" data-viewer-act="spin" aria-pressed="true" aria-label="Toggle rotation" title="Toggle rotation">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 8A6 6 0 1 0 16 12"/><path d="M16 4v4h-4"/></svg></button>
+          <button type="button" class="icon-btn sm" data-viewer-act="reset" aria-label="Reset view" title="Reset view">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/></svg></button>
+          <button type="button" class="icon-btn sm" data-viewer-act="expand" aria-label="Open large view" title="Open large view">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 3h5v5M8 17H3v-5M17 3l-6 6M3 17l6-6"/></svg></button>
+        </div>
+        <div class="viewer-hint">drag to rotate · scroll to zoom</div>
+      </div>`
+    : `<div class="viewer viewer-empty"><div>No docked pose to show yet${p ? "" : " (no pocket for this source)"}.</div></div>`;
+
+  const rows = t.guesses.length
+    ? t.guesses.map((g) => {
+        const pose = poseBy.get(String(g.rank));
+        const color = RANK_COLOR[g.rank] || "--text-tertiary";
+        const aff = pose && pose.affinity != null ? `${fmt(pose.affinity, 1)} kcal/mol` : "";
+        let origin = pose?.atoms ? (pose.origin === "submitted pose" ? "submitted pose" : "re-docked") : "no pose";
+        // Spectra that share a structure dock to the same pose and overlap in the view.
+        const twin = g.smiles && t.guesses.find((o) => +o.rank < +g.rank && o.smiles === g.smiles);
+        if (twin) origin = `same molecule as #${twin.rank}`;
+        return `<div class="guess-row ${g.rank == 1 ? "first" : ""}" data-focus-rank="${esc(g.rank)}" data-target="${esc(t.target_id)}" tabindex="0"
+            aria-label="Rank ${esc(g.rank)}, spectrum ${esc(g.spectrum_id)}. Highlight in the 3D view.">
+          <span class="rank-dot" style="background:var(${color})"></span>
+          <span class="r">#${esc(g.rank)}</span>
+          ${molBox(g.svg, "–")}
+          <div class="guess-main">
+            <a href="#" data-goto="${esc(g.spectrum_id)}">${esc(g.spectrum_id)}</a>
+            <div class="smiles">${esc((g.smiles || "").slice(0, 64)) || "structure not identified"}</div>
+          </div>
+          <div class="guess-meta">${aff ? `<b>${aff}</b>` : ""}<span>${origin}</span></div>
+        </div>`;
+      }).join("")
+    : `<div class="banner warn"><div>No guesses yet. Docking fills this in.</div></div>`;
+
+  return `<article class="card binder">
+    <div class="binder-head"><h2>Target ${esc(t.target_id)}</h2>${t.pose_file ? `<span class="chip ok pose" title="${esc(t.pose_file)}">rank-1 pose ✓</span>` : ""}</div>
+    ${chips}${viewer}<div class="guess-list">${rows}</div></article>`;
+}
+
+// ---------------------------------------------------------------------
+// PoseViewer: a small canvas renderer for one pocket. No WebGL, no library,
+// no network. Primitives are depth-sorted and drawn back to front, with
+// distance fading for depth.
+// ---------------------------------------------------------------------
+
+const ELEMENT_TINT = { O: "#e0605a", N: "#6c8df0", S: "#e2b93b", P: "#e08a3b", F: "#5fc77a", CL: "#5fc77a", BR: "#b0603b", I: "#9a5fc7" };
+
+class PoseViewer {
+  constructor(canvas, scene, { spin = !reducedMotion } = {}) {
+    this.canvas = canvas;
+    this.scene = scene;
+    this.ctx = canvas.getContext("2d");
+    this.focus = null;     // rank to highlight, or null for all
+    this.hidden = new Set();
+    this.spin = spin;
+    this.lastTouch = 0;
+    this.zoom = 1;
+
+    this.ligands = scene.poses.filter((p) => p.atoms).map((p) => {
+      const keep = p.atoms.map((a, i) => (a[0] !== "H" ? i : -1)).filter((i) => i >= 0);
+      const remap = new Map(keep.map((i, j) => [i, j]));
+      return {
+        rank: p.rank, spectrum: p.spectrum_id, affinity: p.affinity,
+        atoms: keep.map((i) => p.atoms[i]),
+        bonds: p.bonds.filter(([a, b]) => remap.has(a) && remap.has(b)).map(([a, b, o]) => [remap.get(a), remap.get(b), o]),
+      };
+    });
+    const heavy = this.ligands.flatMap((l) => l.atoms);
+    const pts = heavy.length ? heavy.map((a) => a.slice(1)) : scene.pocket ? [scene.pocket.centre] : [[0, 0, 0]];
+    this.centre = [0, 1, 2].map((k) => pts.reduce((s, p) => s + p[k], 0) / pts.length);
+    const far = scene.residues.atoms.map((a) => Math.hypot(a[1] - this.centre[0], a[2] - this.centre[1], a[3] - this.centre[2]));
+    this.radius = Math.min(16, Math.max(8, ...(far.length ? far : [10])));
+
+    // Backbone segments near the pocket only, so the trace frames the site.
+    const reach = this.radius * 2.1;
+    this.backbone = [];
+    for (const trace of scene.backbone) {
+      for (let i = 1; i < trace.length; i++) {
+        const a = trace[i - 1], b = trace[i];
+        if (this.dist(a) < reach && this.dist(b) < reach) this.backbone.push([a, b]);
+      }
+    }
+    this.box = scene.pocket ? this.boxEdges(scene.pocket) : [];
+    this.reset();
+
+    this.onResize = () => this.resize();
+    this.observer = new ResizeObserver(this.onResize);
+    this.observer.observe(canvas);
+    this.bind();
+    this.resize();
+    PoseViewer.all.add(this);
+    PoseViewer.loop();
+  }
+
+  dist(p) { return Math.hypot(p[0] - this.centre[0], p[1] - this.centre[1], p[2] - this.centre[2]); }
+
+  boxEdges({ centre, size }) {
+    const h = size.map((s) => s / 2);
+    const corner = (i) => [0, 1, 2].map((k) => centre[k] + ((i >> k) & 1 ? h[k] : -h[k]));
+    const edges = [];
+    for (let i = 0; i < 8; i++) for (let k = 0; k < 3; k++) { const j = i ^ (1 << k); if (j > i) edges.push([corner(i), corner(j)]); }
+    return edges;
+  }
+
+  reset() {
+    // A slight tilt reads as 3D straight away.
+    const a = -0.35, b = 0.5;
+    const rx = [1, 0, 0, 0, Math.cos(a), -Math.sin(a), 0, Math.sin(a), Math.cos(a)];
+    const ry = [Math.cos(b), 0, Math.sin(b), 0, 1, 0, -Math.sin(b), 0, Math.cos(b)];
+    this.rot = PoseViewer.mul(rx, ry);
+    this.zoom = 1;
+    this.dirty = true;
+  }
+
+  static mul(a, b) {
+    const r = new Array(9);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+    return r;
+  }
+
+  rotate(dx, dy) {
+    const cy = Math.cos(dx), sy = Math.sin(dx), cx = Math.cos(dy), sx = Math.sin(dy);
+    const ry = [cy, 0, sy, 0, 1, 0, -sy, 0, cy];
+    const rx = [1, 0, 0, 0, cx, -sx, 0, sx, cx];
+    this.rot = PoseViewer.mul(PoseViewer.mul(rx, ry), this.rot);
+    this.dirty = true;
+  }
+
+  resize() {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    const { width, height } = this.canvas.getBoundingClientRect();
+    if (!width || !height) return;
+    this.w = width; this.h = height;
+    this.canvas.width = Math.round(width * dpr);
+    this.canvas.height = Math.round(height * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.dirty = true;
+    this.draw();
+  }
+
+  project(p) {
+    const x = p[0] - this.centre[0], y = p[1] - this.centre[1], z = p[2] - this.centre[2];
+    const r = this.rot;
+    const vx = r[0] * x + r[1] * y + r[2] * z, vy = r[3] * x + r[4] * y + r[5] * z, vz = r[6] * x + r[7] * y + r[8] * z;
+    const D = this.radius * 4.5;
+    const f = D / (D - vz);
+    const s = (Math.min(this.w, this.h) / (1.75 * this.radius)) * this.zoom * f;
+    return [this.w / 2 + vx * s, this.h / 2 - vy * s, vz];
+  }
+
+  draw() {
+    if (!this.w) return;
+    const css = getComputedStyle(document.documentElement);
+    const col = (v) => css.getPropertyValue(v).trim();
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, this.w, this.h);
+    const prims = [];
+    const R = this.radius;
+    const fade = (z) => Math.max(0.12, Math.min(1, 0.55 + z / (2.2 * R)));
+
+    const grey = col("--text-tertiary");
+    for (const [a, b] of this.backbone) {
+      const pa = this.project(a), pb = this.project(b), z = (pa[2] + pb[2]) / 2;
+      prims.push([z, () => { ctx.globalAlpha = 0.22 * fade(z); ctx.strokeStyle = grey; ctx.lineWidth = 2.2; line(pa, pb); }]);
+    }
+    for (const [a, b] of this.box) {
+      const pa = this.project(a), pb = this.project(b), z = (pa[2] + pb[2]) / 2;
+      prims.push([z, () => { ctx.globalAlpha = 0.35; ctx.setLineDash([4, 4]); ctx.strokeStyle = grey; ctx.lineWidth = 1; line(pa, pb); ctx.setLineDash([]); }]);
+    }
+    const res = this.scene.residues;
+    const resP = res.atoms.map((a) => this.project(a.slice(1, 4)));
+    const resCol = col("--text-secondary");
+    for (const [i, j] of res.bonds) {
+      const pa = resP[i], pb = resP[j], mid = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2], z = (pa[2] + pb[2]) / 2;
+      const ea = ELEMENT_TINT[res.atoms[i][0]] || resCol, eb = ELEMENT_TINT[res.atoms[j][0]] || resCol;
+      prims.push([z, () => {
+        ctx.globalAlpha = 0.42 * fade(z); ctx.lineWidth = 1.4;
+        ctx.strokeStyle = ea; line(pa, mid); ctx.strokeStyle = eb; line(mid, pb);
+      }]);
+    }
+    this.hit = res.atoms.map((a, i) => ({ p: resP[i], tip: `<b>${esc(a[4])}</b><br>atom ${esc(a[5])} · ${esc(a[0])}` }));
+
+    const surface = col("--surface-1");
+    for (const lig of this.ligands) {
+      if (this.hidden.has(lig.rank)) continue;
+      const color = col(RANK_COLOR[lig.rank] || "--text-primary");
+      const dim = this.focus != null && this.focus !== lig.rank;
+      const P = lig.atoms.map((a) => this.project(a.slice(1)));
+      for (const [i, j, order] of lig.bonds) {
+        const pa = P[i], pb = P[j], z = (pa[2] + pb[2]) / 2 + 0.01;
+        prims.push([z, () => {
+          ctx.globalAlpha = dim ? 0.14 : Math.max(0.55, fade(z));
+          ctx.strokeStyle = surface; ctx.lineWidth = order === 2 ? 8.5 : 7; line(pa, pb);
+          ctx.strokeStyle = color; ctx.lineWidth = order === 2 ? 5 : 3.8; line(pa, pb);
+        }]);
+      }
+      lig.atoms.forEach((a, i) => {
+        const tint = ELEMENT_TINT[a[0]];
+        const label = `<b>Rank ${lig.rank} · ${esc(lig.spectrum)}</b><br>${esc(a[0])} atom${lig.affinity != null ? `<br>${fmt(lig.affinity, 1)} kcal/mol` : ""}`;
+        if (!dim) this.hit.push({ p: P[i], tip: label, prio: 1 });
+        if (!tint) return;
+        const p = P[i];
+        prims.push([p[2] + 0.02, () => {
+          ctx.globalAlpha = dim ? 0.14 : 1;
+          ctx.fillStyle = tint; ctx.strokeStyle = surface; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(p[0], p[1], 3.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }]);
+      });
+    }
+
+    prims.sort((a, b) => a[0] - b[0]);
+    ctx.lineCap = "round";
+    for (const [, paint] of prims) paint();
+    ctx.globalAlpha = 1;
+    this.dirty = false;
+
+    function line(a, b) { ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  }
+
+  bind() {
+    const c = this.canvas;
+    let drag = null;
+    this.handlers = {
+      down: (e) => { drag = [e.clientX, e.clientY]; c.setPointerCapture(e.pointerId); this.lastTouch = performance.now(); c.classList.add("grabbing"); },
+      move: (e) => {
+        if (drag) {
+          this.rotate((e.clientX - drag[0]) * 0.01, (e.clientY - drag[1]) * 0.01);
+          drag = [e.clientX, e.clientY];
+          this.lastTouch = performance.now();
+          this.draw();
+          c.removeAttribute("data-tip");
+          return;
+        }
+        const r = c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+        let best = null, bestD = 81;
+        for (const h of this.hit || []) {
+          const d = (h.p[0] - x) ** 2 + (h.p[1] - y) ** 2 - (h.prio ? 30 : 0);
+          if (d < bestD) { bestD = d; best = h; }
+        }
+        if (best) c.setAttribute("data-tip", best.tip); else c.removeAttribute("data-tip");
+      },
+      up: () => { drag = null; c.classList.remove("grabbing"); },
+      wheel: (e) => {
+        e.preventDefault();
+        this.zoom = Math.max(0.5, Math.min(4, this.zoom * Math.exp(-e.deltaY * 0.0015)));
+        this.lastTouch = performance.now();
+        this.draw();
+      },
+      key: (e) => {
+        const step = 0.12, keys = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+        if (keys[e.key]) { e.preventDefault(); e.stopPropagation(); this.rotate(...keys[e.key]); this.lastTouch = performance.now(); this.draw(); }
+        if (e.key === "+" || e.key === "=") { this.zoom = Math.min(4, this.zoom * 1.15); this.draw(); }
+        if (e.key === "-") { this.zoom = Math.max(0.5, this.zoom / 1.15); this.draw(); }
+      },
+      dbl: () => { this.reset(); this.draw(); },
+    };
+    c.addEventListener("pointerdown", this.handlers.down);
+    c.addEventListener("pointermove", this.handlers.move);
+    c.addEventListener("pointerup", this.handlers.up);
+    c.addEventListener("pointercancel", this.handlers.up);
+    c.addEventListener("wheel", this.handlers.wheel, { passive: false });
+    c.addEventListener("keydown", this.handlers.key);
+    c.addEventListener("dblclick", this.handlers.dbl);
+  }
+
+  setFocus(rank) { this.focus = this.focus === rank ? null : rank; this.draw(); return this.focus; }
+
+  destroy() { this.observer.disconnect(); PoseViewer.all.delete(this); }
+
+  static loop() {
+    if (PoseViewer.running) return;
+    PoseViewer.running = true;
+    const tick = () => {
+      const now = performance.now();
+      for (const v of PoseViewer.all) {
+        if (!v.canvas.isConnected) { v.destroy(); continue; }
+        const visible = v.canvas.offsetParent !== null;
+        if (v.spin && visible && now - v.lastTouch > 3500) { v.rotate(0.0045, 0); v.draw(); }
+        else if (v.dirty && visible) v.draw();
+      }
+      if (PoseViewer.all.size) requestAnimationFrame(tick); else PoseViewer.running = false;
+    };
+    requestAnimationFrame(tick);
+  }
+}
+PoseViewer.all = new Set();
+PoseViewer.running = false;
+
+function openPoseDialog(targetId) {
+  const small = viewers.get(targetId);
+  if (!small) return;
+  const dialog = $("#pose-dialog");
+  $("#pose-dialog-title").textContent = `Target ${targetId} · docked guesses`;
+  const legendItems = small.ligands.map((l) => [`#${l.rank} ${l.spectrum}${l.affinity != null ? ` · ${fmt(l.affinity, 1)} kcal/mol` : ""}`, RANK_COLOR[l.rank]]);
+  $("#pose-dialog-legend").innerHTML = legend(legendItems);
+  dialog.showModal();
+  const canvas = $("#pose-dialog-canvas");
+  state.bigViewer?.destroy();
+  state.bigViewer = new PoseViewer(canvas, small.scene, { spin: false });
+  state.bigViewer.rot = small.rot.slice();
+  state.bigViewer.focus = small.focus;
+  state.bigViewer.draw();
 }
 
 // =====================================================================
@@ -775,6 +1090,27 @@ document.addEventListener("click", (event) => {
   const go = t.closest("[data-goto]");
   if (go) { event.preventDefault(); return gotoSpectrum(go.dataset.goto); }
 
+  const act = t.closest("[data-viewer-act]");
+  if (act) {
+    const id = act.closest(".viewer").dataset.target, v = viewers.get(id);
+    if (!v) return;
+    if (act.dataset.viewerAct === "spin") { v.spin = !v.spin; act.setAttribute("aria-pressed", v.spin); v.lastTouch = 0; }
+    if (act.dataset.viewerAct === "reset") { v.reset(); v.draw(); }
+    if (act.dataset.viewerAct === "expand") openPoseDialog(id);
+    return;
+  }
+
+  const guess = t.closest("[data-focus-rank]");
+  if (guess) {
+    const v = viewers.get(guess.dataset.target);
+    if (!v) return;
+    const focus = v.setFocus(+guess.dataset.focusRank);
+    $$(`[data-focus-rank][data-target="${CSS.escape(guess.dataset.target)}"]`).forEach((r) => r.classList.toggle("focused", focus !== null && +r.dataset.focusRank === focus));
+    return;
+  }
+
+  if (t.closest("[data-close-dialog]")) { $("#pose-dialog").close(); return; }
+
   const copy = t.closest("[data-copy]");
   if (copy) {
     navigator.clipboard?.writeText($("#mgf-block").textContent).then(() => {
@@ -808,8 +1144,8 @@ document.addEventListener("keydown", (event) => {
     stepImage(event.key === "ArrowDown" ? 1 : -1);
     return;
   }
-  const row = event.target.closest?.("[data-hit]");
-  if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
+  const row = event.target.closest?.("[data-hit], [data-focus-rank]");
+  if (row && event.target === row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); row.click(); }
 });
 
 document.addEventListener("change", (event) => {
@@ -818,11 +1154,14 @@ document.addEventListener("change", (event) => {
 });
 
 $("#filter").addEventListener("input", renderImageList);
+$("#pose-dialog").addEventListener("close", () => { state.bigViewer?.destroy(); state.bigViewer = null; });
+$("#pose-dialog").addEventListener("click", (event) => { if (event.target.id === "pose-dialog") event.target.close(); });
 $("#source").addEventListener("change", (event) => setSource(event.target.value));
 $("#theme").addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
   store.set("theme", next);
+  PoseViewer.all.forEach((v) => v.draw()); // colours come from CSS variables
 });
 
 (async function init() {

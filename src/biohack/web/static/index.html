@@ -123,8 +123,10 @@
       <div class="section-head">
         <p class="eyebrow">Stage 3 · binders</p>
         <h1 class="page-title">Which spectrum binds each protein?</h1>
-        <p class="lede">Each identified molecule was docked into all five pockets. These are the top three guesses per protein, from <code>targets.csv</code>. The rank-1 pose is written as <code>poses/target_&lt;n&gt;.sdf</code> in the protein's own coordinate frame.</p>
+        <p class="lede">Every identified molecule was docked into all five pockets. Each card shows a protein's top three guesses from <code>targets.csv</code>, docked into its binding site: rank 1 is the submitted pose (<code>poses/target_&lt;n&gt;.sdf</code>), ranks 2 and 3 are re-docked with the same settings for display. Drag to rotate; click a guess to highlight it.</p>
+        <div class="legend rank-legend"><span><i class="swatch" style="background:var(--series-1)"></i>Rank 1</span><span><i class="swatch" style="background:var(--series-2)"></i>Rank 2</span><span><i class="swatch" style="background:var(--series-3)"></i>Rank 3</span><span><i class="swatch" style="background:var(--text-tertiary)"></i>Protein backbone and pocket residues</span><span><i class="swatch dashed"></i>Docking box</span></div>
       </div>
+      <div id="poses-hint"></div>
       <div id="binder-cards" class="binder-grid"></div>
     </section>
   </main>
@@ -135,6 +137,17 @@
   </footer>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <dialog id="pose-dialog" class="pose-dialog" aria-labelledby="pose-dialog-title">
+    <div class="pose-dialog-head">
+      <h2 id="pose-dialog-title">Docked guesses</h2>
+      <div id="pose-dialog-legend"></div>
+      <button type="button" class="icon-btn" data-close-dialog aria-label="Close large view">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
+    <canvas id="pose-dialog-canvas" tabindex="0" role="img" aria-label="Large 3D view of the docked poses. Drag or use arrow keys to rotate, scroll to zoom, double-click to reset."></canvas>
+    <p class="viewer-hint static">drag or arrow keys to rotate · scroll or +/− to zoom · double-click to reset</p>
+  </dialog>
   <script src="/static/app.js"></script>
 </body>
 </html>

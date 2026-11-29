@@ -562,3 +562,224 @@ def binders(src: Source) -> dict:
             }
         )
     return {"targets": targets}
+
+
+# ---------------------------------------------------------------- docked poses
+
+PROTEINS_DIR = Path("data/proteins")
+REDOCKED_DIR = Path("outputs/poses")  # written by `python -m biohack.web.poses`
+POCKET_RADIUS = 6.5  # residues with an atom this close to any pose are shown
+_COVALENT = {
+    "H": 0.31, "C": 0.76, "N": 0.71, "O": 0.66, "S": 1.05, "P": 1.07, "F": 0.57, "CL": 1.02,
+    "BR": 1.20, "I": 1.39, "SE": 1.20, "MG": 1.41, "ZN": 1.22, "FE": 1.32,
+}
+
+
+def read_sdf(path: Path) -> dict:
+    """First record of a V2000 SDF: atoms, bonds and data fields."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    n_atoms, n_bonds = int(lines[3][0:3]), int(lines[3][3:6])
+    atoms = []
+    for line in lines[4 : 4 + n_atoms]:
+        x, y, z = float(line[0:10]), float(line[10:20]), float(line[20:30])
+        atoms.append([line[31:34].strip(), round(x, 3), round(y, 3), round(z, 3)])
+    bonds = [
+        [int(line[0:3]) - 1, int(line[3:6]) - 1, int(line[6:9])]
+        for line in lines[4 + n_atoms : 4 + n_atoms + n_bonds]
+    ]
+    fields: dict[str, str] = {}
+    key = None
+    for line in lines[4 + n_atoms + n_bonds :]:
+        if line.startswith("$$$$"):
+            break
+        if line.startswith(">") and "<" in line:
+            key = line[line.find("<") + 1 : line.rfind(">")]
+        elif key and line.strip():
+            fields[key] = line.strip()
+            key = None
+    return {"name": lines[0].strip(), "atoms": atoms, "bonds": bonds, "fields": fields}
+
+
+def read_pdb(path: Path) -> list[dict]:
+    """Heavy protein and cofactor atoms of a PDB file; waters dropped."""
+    atoms = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        record = line[0:6].strip()
+        if record not in ("ATOM", "HETATM"):
+            continue
+        resname = line[17:20].strip()
+        if resname in ("HOH", "WAT", "DOD"):
+            continue
+        element = (line[76:78].strip() or line[12:16].strip()[:1]).upper()
+        if element == "H":
+            continue
+        atoms.append(
+            {
+                "name": line[12:16].strip(),
+                "resname": resname,
+                "chain": line[21].strip(),
+                "resseq": int(line[22:26]),
+                "hetero": record == "HETATM",
+                "element": element,
+                "xyz": (float(line[30:38]), float(line[38:46]), float(line[46:54])),
+            }
+        )
+    return atoms
+
+
+def _bonded(a: dict, b: dict) -> bool:
+    limit = _COVALENT.get(a["element"], 0.8) + _COVALENT.get(b["element"], 0.8) + 0.45
+    return sum((p - q) ** 2 for p, q in zip(a["xyz"], b["xyz"])) <= limit * limit
+
+
+def _bonds_by_distance(atoms: list[dict]) -> list[list[int]]:
+    """Covalent bonds inferred from distance, within residues and along the chain."""
+    by_residue: dict[tuple, list[int]] = {}
+    for i, atom in enumerate(atoms):
+        by_residue.setdefault((atom["chain"], atom["resseq"], atom["resname"]), []).append(i)
+    bonds = []
+    for members in by_residue.values():
+        for position, i in enumerate(members):
+            for j in members[position + 1 :]:
+                if _bonded(atoms[i], atoms[j]):
+                    bonds.append([i, j])
+    lookup = {(a["chain"], a["resseq"], a["name"]): i for i, a in enumerate(atoms) if not a["hetero"]}
+    for (chain, resseq, name), i in lookup.items():
+        if name == "C":  # peptide bond to the next residue, when both are shown
+            j = lookup.get((chain, resseq + 1, "N"))
+            if j is not None and _bonded(atoms[i], atoms[j]):
+                bonds.append([i, j])
+    return bonds
+
+
+def _backbone(atoms: list[dict]) -> list[list[list[float]]]:
+    """CA traces, one polyline per unbroken chain segment."""
+    traces: list[list[list[float]]] = []
+    current: list[list[float]] = []
+    last = None
+    for atom in atoms:
+        if atom["hetero"] or atom["name"] != "CA":
+            continue
+        key = (atom["chain"], atom["resseq"])
+        if last and (key[0] != last[0] or key[1] - last[1] > 1) and current:
+            traces.append(current)
+            current = []
+        current.append([round(v, 2) for v in atom["xyz"]])
+        last = key
+    if current:
+        traces.append(current)
+    return traces
+
+
+_scene_cache: dict[tuple, dict] = {}
+
+
+def poses(src: Source) -> dict:
+    """Every guess for every protein, docked, with the pocket around it.
+
+    Rank 1 is the submitted `poses/target_<n>.sdf`. Ranks 2 and 3 are not part
+    of the submission; `python -m biohack.web.poses` re-docks them with the
+    submission's own settings into `outputs/poses/`.
+    """
+    if src.key != "data":
+        return {"targets": [], "missing": 0, "note": "Docked poses exist only for the challenge targets."}
+    pockets = {row["target_id"]: row for row in read_csv(POCKETS_CSV)}
+    structures = submitted_structures(src)
+    by_target: dict[str, list[dict]] = {}
+    for row in submitted_targets(src):
+        by_target.setdefault(row.get("target_id", ""), []).append(row)
+
+    out = []
+    for tid in sorted(set(pockets) | set(by_target), key=lambda t: (len(t), t)):
+        files = []
+        for row in sorted(by_target.get(tid, []), key=lambda r: int(r.get("rank") or 9)):
+            rank = int(row.get("rank") or 0)
+            submitted = src.poses / f"target_{tid}.sdf" if src.poses else None
+            redocked = REDOCKED_DIR / f"target_{tid}_rank{rank}.sdf"
+            if rank == 1 and submitted is not None and submitted.exists():
+                files.append((row, rank, submitted, "submitted pose"))
+            elif redocked.exists():
+                files.append((row, rank, redocked, "re-docked for display"))
+            else:
+                files.append((row, rank, None, None))
+
+        signature = (tid,) + tuple(
+            (row.get("spectrum_id"), rank, str(path), path.stat().st_mtime if path else 0)
+            for row, rank, path, _ in files
+        )
+        scene = _scene_cache.get(signature)
+        if scene is None:
+            scene = _target_scene(tid, files, pockets.get(tid))
+            _scene_cache[signature] = scene
+        result = dict(scene)
+        result["poses"] = [
+            {
+                **pose,
+                "smiles": structures.get(pose["spectrum_id"], {}).get("smiles", ""),
+                # Only a re-docked pose carries its own score; the submitted
+                # rank-1 file has none, and a local re-dock's number would
+                # describe a different pose.
+                "affinity": pose.get("affinity")
+                if pose.get("origin") != "submitted pose"
+                else None,
+            }
+            for pose in scene["poses"]
+        ]
+        out.append(result)
+    missing = sum(1 for t in out for p in t["poses"] if not p.get("atoms"))
+    return {
+        "targets": out,
+        "missing": missing,
+        "hint": "Run `uv run python -m biohack.web.poses` to dock ranks 2 and 3." if missing else "",
+    }
+
+
+def _target_scene(tid: str, files: list, pocket: dict | None) -> dict:
+    ligands = []
+    for row, rank, path, origin in files:
+        entry: dict = {"rank": rank, "spectrum_id": row.get("spectrum_id", ""), "origin": origin}
+        if path is not None:
+            try:
+                sdf = read_sdf(path)
+                entry.update(atoms=sdf["atoms"], bonds=sdf["bonds"])
+                if "affinity_kcal_mol" in sdf["fields"]:
+                    entry["affinity"] = float(sdf["fields"]["affinity_kcal_mol"])
+            except (OSError, ValueError, IndexError) as error:
+                entry["error"] = f"could not read pose: {error}"
+        ligands.append(entry)
+
+    residue_atoms: list[dict] = []
+    backbone: list = []
+    pdb = PROTEINS_DIR / f"target_{tid}.pdb"
+    if pdb.exists():
+        atoms = read_pdb(pdb)
+        backbone = _backbone(atoms)
+        anchors = [a[1:] for lig in ligands for a in lig.get("atoms", []) if a[0] != "H"]
+        if not anchors and pocket:
+            anchors = [[float(pocket["centre_x"]), float(pocket["centre_y"]), float(pocket["centre_z"])]]
+        limit = POCKET_RADIUS**2
+        near = set()
+        for atom in atoms:
+            x, y, z = atom["xyz"]
+            if any((x - ax) ** 2 + (y - ay) ** 2 + (z - az) ** 2 <= limit for ax, ay, az in anchors):
+                near.add((atom["chain"], atom["resseq"], atom["resname"]))
+        residue_atoms = [a for a in atoms if (a["chain"], a["resseq"], a["resname"]) in near]
+
+    return {
+        "target_id": tid,
+        "pocket": None
+        if not pocket
+        else {
+            "centre": [float(pocket["centre_x"]), float(pocket["centre_y"]), float(pocket["centre_z"])],
+            "size": [float(pocket["size_x"]), float(pocket["size_y"]), float(pocket["size_z"])],
+        },
+        "poses": ligands,
+        "residues": {
+            "atoms": [
+                [a["element"], *(round(v, 3) for v in a["xyz"]), f'{a["resname"]} {a["resseq"]}{a["chain"]}', a["name"]]
+                for a in residue_atoms
+            ],
+            "bonds": _bonds_by_distance(residue_atoms),
+        },
+        "backbone": backbone,
+    }

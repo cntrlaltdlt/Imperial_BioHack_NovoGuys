@@ -107,6 +107,7 @@ API = {
     "/api/trace": lambda src, q: backend.trace_image(src, q.get("name", "")),
     "/api/identify": lambda src, q: backend.identify(src, q.get("id", "")),
     "/api/binders": lambda src, q: backend.binders(src),
+    "/api/poses": lambda src, q: backend.poses(src),
 }
 
 

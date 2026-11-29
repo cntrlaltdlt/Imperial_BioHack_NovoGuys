@@ -214,10 +214,13 @@ uv run biohack-validate --figures 40   # a quick check
 ### Pipeline viewer (front end)
 
 ```bash
-uv run biohack-web --open    # http://127.0.0.1:8000, local only, no network calls
+uv run python -m biohack.web.poses   # optional: dock ranks 2 and 3 for the 3D view (outputs/poses/)
+uv run biohack-web --open            # http://127.0.0.1:8000, local only, no network calls
 ```
 
 A local website that runs each stage on any image you pick and shows its working: the panels, ticks and sticks found (drawn over the image), the m/z calibration and label residuals, the extracted peaks and MGF block, the library hits with a mirror plot, the candidate scores and the final decision, and the binder guesses per protein. Images and results are read from `data/` and `submission_files/` at request time, so the site's own files contain no data. Use the "Invented example spectra" source for screenshots or demos.
+
+The Binders tab shows each protein's three guesses docked in its pocket, in a small 3D viewer (drag to rotate, scroll to zoom, click a guess to highlight it). Rank 1 is the submitted `poses/target_<n>.sdf`. The submission keeps no poses for ranks 2 and 3, so `biohack.web.poses` re-docks them with exactly the settings `biohack-bind run` uses. It reuses `cache/bind/`; the first run builds the grid maps, about 13 minutes on a laptop, then roughly a minute per molecule. Re-docking on another machine need not reproduce a pose exactly (target 1's rank-1 pose came out 2.7 Å from the submitted one here), so the viewer labels these "re-docked" rather than presenting them as submitted.
 
 ### Keeping the data out of the repository
 
