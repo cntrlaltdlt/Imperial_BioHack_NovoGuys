@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8f4">
+  <title>NovaGuys · Discovery workspace</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/presentation.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="#overview" aria-label="NovaGuys overview"><img src="/mark.svg" alt="">NovaGuys</a>
+      <nav aria-label="Workspace">
+        <a href="#overview" data-nav="overview">Overview</a>
+        <a href="#spectra" data-nav="spectra">Spectrum library</a>
+        <a href="#targets" data-nav="targets">Protein targets</a>
+      </nav>
+      <a class="button export" href="/download/results.zip" download><span data-icon="download"></span>Export results</a>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"><p class="loading" role="status">Loading workspace…</p></main>
+  <footer><span><i class="status-dot"></i>Local workspace</span><span>Imperial BioHack <b>/</b> Novogaia</span></footer>
+</body>
+</html>

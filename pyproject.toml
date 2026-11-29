@@ -22,6 +22,7 @@ biohack-audit = "biohack.extract.audit:main"
 biohack-validate = "biohack.validate.cli:main"
 biohack-bind = "biohack.bind.cli:main"
 biohack-check = "biohack.check:main"
+biohack-web = "biohack.web.server:main"
 
 [build-system]
 requires = ["hatchling"]
