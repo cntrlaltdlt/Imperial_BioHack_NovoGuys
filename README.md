@@ -155,6 +155,9 @@ uv run biohack-bind run
 uv run biohack-check
 ```
 
+`uv run python -m biohack` lists these three stages, and `uv run python -m biohack all`
+runs them in order.
+
 On one machine the same images always give the same MGF, byte for byte, whatever the
 number of worker processes. To compare a few spectra with our submission, extract them as
 in the first command and compare the blocks with the same `TITLE=` in

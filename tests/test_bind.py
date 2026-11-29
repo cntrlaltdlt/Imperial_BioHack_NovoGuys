@@ -15,6 +15,7 @@ import pytest
 
 from biohack.bind.chem import (
     AtomTable,
+    XS_RADII,
     W_GAUSS1,
     W_GAUSS2,
     W_HBOND,
@@ -23,7 +24,12 @@ from biohack.bind.chem import (
     canonical_type_keys,
     xs_radius,
 )
-from biohack.bind.ligand import LigandError, LigandFilter, prepare_ligand
+from biohack.bind.ligand import (
+    DOCKABLE_ELEMENTS,
+    LigandError,
+    LigandFilter,
+    prepare_ligand,
+)
 from biohack.bind.pockets import Pocket, read_pockets
 from biohack.bind.report import (
     MAX_GUESSES_PER_TARGET,
@@ -128,15 +134,26 @@ class TestGridMaps:
         The tolerance is split because the error is not uniform: away from a
         clash the surface is gentle and the grid is accurate to a few
         hundredths, while inside one it is near-vertical and only the sign
-        matters, since such a pose is thrown away regardless.
+        matters, since such a pose is thrown away regardless. The two are
+        combined with `max` rather than a hard switch, so that a point just
+        over the threshold is not held to a tighter bound than one just under.
+
+        Every type is checked, not a sample of them: the list is short, and
+        picking a few by position silently tests something else the moment a
+        type is added to it. Each type draws its own probes, so adding one
+        cannot change where another is measured.
+
+        The bounds are measured rather than guessed: at this spacing the
+        worst error over every type is 0.086 away from a clash and 3.1%
+        inside one.
         """
         receptor = self._tiny_receptor()
         pocket = Pocket(1, np.zeros(3), np.full(3, 10.0))
         keys = canonical_type_keys()
         grids = build_grid_maps(receptor, pocket, set(keys), spacing=0.25)
 
-        rng = np.random.default_rng(11)
-        for key in [keys[0], keys[3], keys[5], keys[7]]:
+        for index, key in enumerate(keys):
+            rng = np.random.default_rng([11, index])
             probes = rng.uniform(-4.0, 4.0, size=(25, 3))
             atoms = _atoms(
                 probes,
@@ -151,8 +168,8 @@ class TestGridMaps:
                     grids.score(probe[None, :], np.array([index], dtype=np.intp))
                 )
                 exact = self._direct_energy(receptor, probe, key)
-                tolerance = 0.08 if exact < 0.5 else 0.05 * abs(exact)
-                assert interpolated == pytest.approx(exact, abs=tolerance)
+                tolerance = max(0.10, 0.05 * abs(exact))
+                assert interpolated == pytest.approx(exact, abs=tolerance), key
 
     def test_interpolation_error_falls_as_the_grid_is_refined(self):
         """Halving the spacing should quarter the error: trilinear convergence.
@@ -826,3 +843,101 @@ class TestRegressions:
         guesses = choose_guesses(docked, affinity, selectivity, combined, [1])
         ids = [g.spectrum_id for g in guesses]
         assert len(ids) == len(set(ids))
+
+
+class TestAtomTypeCoverage:
+    """Every atom type the ligand rules can emit needs a grid map.
+
+    `TestGridMaps` checks the maps are right for every type in the list.
+    This checks the list itself: a typing rule that emits a key nobody
+    listed is not a bad score but a `KeyError`, and the caller files the
+    molecule under "skipped" next to the legitimate rejections, where it
+    does not read as a failure. That is how two thirds of a run went
+    missing once already.
+    """
+
+    # Between them these exercise every element in DOCKABLE_ELEMENTS, both
+    # settings of each flag, and every branch of `_nitrogen_accepts`.
+    MOLECULES = (
+        "CCCC",  # carbon with no polar neighbour
+        "CCO",  # carbon bonded to oxygen, and a hydroxyl
+        "CC(N)=O",  # amide: N-H donates, lone pair conjugated away
+        "CN(C)C(C)=O",  # tertiary amide: neither donor nor acceptor
+        "CS(=O)(=O)NC",  # sulfonamide nitrogen, and sulfur
+        "C[NH3+]",  # protonated amine: donates, lone pair spoken for
+        "c1ccncc1",  # pyridine: accepts, carries no hydrogen
+        "c1cc[nH]c1",  # pyrrole N-H: donates, lone pair in the ring
+        "Cn1cccc1",  # N-substituted pyrrole: neither
+        "NC(N)=N",  # guanidine
+        "COP(=O)(O)O",  # phosphorus
+        "Fc1ccccc1",
+        "Clc1ccccc1",
+        "Brc1ccccc1",
+        "Ic1ccccc1",
+    )
+
+    def test_the_sample_covers_every_dockable_element(self):
+        """Guards the list above: a newly dockable element needs a molecule here."""
+        from rdkit import Chem
+
+        seen: set[str] = set()
+        for smiles in self.MOLECULES:
+            mol = Chem.MolFromSmiles(smiles)
+            assert mol is not None, f"unparsable test molecule: {smiles}"
+            seen |= {
+                atom.GetSymbol().upper()
+                for atom in mol.GetAtoms()
+                if atom.GetAtomicNum() > 1
+            }
+        assert DOCKABLE_ELEMENTS <= seen
+
+    def test_every_typed_atom_has_a_grid_map(self):
+        canonical = set(canonical_type_keys())
+        for smiles in self.MOLECULES:
+            ligand = prepare_ligand(
+                smiles, n_conformers=1, limits=LigandFilter(min_heavy_atoms=1)
+            )
+            missing = set(ligand.atoms.type_keys()) - canonical
+            assert not missing, f"{smiles} types atoms with no map: {sorted(missing)}"
+
+    def test_nitrogen_with_no_free_lone_pair_is_covered(self):
+        """The two keys whose absence stopped the run."""
+        canonical = set(canonical_type_keys())
+        assert (XS_RADII["N"], False, True, False) in canonical, "amide N-H"
+        assert (XS_RADII["N"], False, False, False) in canonical, "tertiary amide N"
+
+
+class TestGridCache:
+    def test_a_cache_missing_an_atom_type_is_rejected(self, tmp_path):
+        """Geometry alone is not enough to trust a cached set of maps.
+
+        A cache written before a type was added to the list loads cleanly and
+        then raises inside a worker, one molecule at a time, so the run looks
+        healthy until its results are read. Everyone who docked before the
+        list was corrected has such a cache on disk.
+        """
+        from biohack.bind.engine import _read_grid_cache
+
+        receptor = _atoms(
+            [[0.0, 0.0, 0.0]],
+            radius=[1.9],
+            hydrophobic=[True],
+            donor=[False],
+            acceptor=[False],
+        )
+        pocket = Pocket(1, np.zeros(3), np.full(3, 4.0))
+        complete = set(canonical_type_keys())
+        short = set(sorted(complete)[:-1])
+
+        for keys, readable in ((complete, True), (short, False)):
+            grids = build_grid_maps(receptor, pocket, keys, spacing=0.5)
+            path = tmp_path / f"{len(keys)}-keys.npz"
+            np.savez_compressed(
+                path,
+                origin=grids.origin,
+                spacing=grids.spacing,
+                attractive=grids.attractive,
+                repulsive=grids.repulsive,
+                keys=np.array(sorted(keys), dtype=float),
+            )
+            assert (_read_grid_cache(path, pocket) is not None) is readable
