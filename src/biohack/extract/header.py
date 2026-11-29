@@ -33,10 +33,32 @@ _DEFAULT_HETEROATOM_LIMIT = (0.5, 8)
 _ELEMENTS = {
     "C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Na", "K", "Si", "B", "Se",
 }
+# Monoisotopic masses, for checking a formula against the peaks beside it.
+_MONOISOTOPIC = {
+    "C": 12.0, "H": 1.007825, "N": 14.003074, "O": 15.994915, "P": 30.973762,
+    "S": 31.972071, "F": 18.998403, "Cl": 34.968853, "Br": 78.918338,
+    "I": 126.904473, "Na": 22.989770, "K": 38.963707, "Si": 27.976927,
+    "B": 11.009305, "Se": 79.916522,
+}
+# How far above the neutral molecule a peak may still sit. The heaviest
+# adduct worth allowing for is [M+K]+ at +39; 100 Da leaves room for that
+# and for a stray mark read as a peak, while still being far below the
+# gap between a real formula and a mangled one.
+_ADDUCT_HEADROOM = 100.0
+# Rings plus double bonds, as a share of the carbon count. Fused aromatics
+# are the most unsaturated things here -- anthracene reaches 0.71 -- so
+# anything past this is not a molecule but a formula read short, such as
+# `C34H` left over from `C34H48O5`.
+_MAX_UNSATURATION_RATIO = 0.75
 
 
-def parse_header(texts: list[str]) -> dict[str, str]:
-    """Extract MGF header fields from the non-label text of one panel."""
+def parse_header(texts: list[str], max_peak_mz: float | None = None) -> dict[str, str]:
+    """Extract MGF header fields from the non-label text of one panel.
+
+    `max_peak_mz` is the heaviest peak drawn in the panel, when it is known.
+    It is used to throw out a formula that the molecule's own fragments
+    contradict; see `parse_header`'s formula block below.
+    """
     fields: dict[str, str] = {}
     joined = " ".join(texts)
 
@@ -77,10 +99,27 @@ def parse_header(texts: list[str]) -> dict[str, str]:
 
     for text in texts:
         repaired = repair_formula(text.strip())
-        if repaired is not None:
-            fields["FORMULA"] = repaired
-            break
+        if repaired is None:
+            continue
+        # A fragment cannot outweigh the molecule it came from. A reading
+        # lighter than the heaviest peak on the same plot is therefore not
+        # that plot's compound but a token OCR cut short, so keep looking.
+        if (
+            max_peak_mz is not None
+            and formula_mass(repaired) < max_peak_mz - _ADDUCT_HEADROOM
+        ):
+            continue
+        fields["FORMULA"] = repaired
+        break
     return fields
+
+
+def formula_mass(formula: str) -> float:
+    """Monoisotopic mass of an assembled formula, in daltons."""
+    return sum(
+        _MONOISOTOPIC[element] * count
+        for element, count in _element_counts(formula).items()
+    )
 
 
 def is_formula(token: str) -> bool:
@@ -206,7 +245,13 @@ def _is_possible(pairs: list[tuple[str, int]]) -> bool:
         share, floor = _HETEROATOM_LIMITS.get(element, _DEFAULT_HETEROATOM_LIMIT)
         if count > max(share * carbons, floor):
             return False
-    return _unsaturation(counts) >= 0
+    unsaturation = _unsaturation(counts)
+    if unsaturation < 0:
+        return False
+    # Too unsaturated to be a molecule. This is what rules out the tails
+    # OCR leaves when it loses the end of a token: `C20H2` implies twenty
+    # rings and double bonds on twenty carbons, which nothing here is.
+    return unsaturation <= _MAX_UNSATURATION_RATIO * carbons + 1
 
 
 def _element_counts(formula: str) -> dict[str, int]:

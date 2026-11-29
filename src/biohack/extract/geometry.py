@@ -125,11 +125,35 @@ def _horizontal_lines(ink: np.ndarray) -> list[tuple[int, int, int, int]]:
 
     lines = []
     for row_start, row_end in _runs(np.isin(np.arange(height), list(spans))):
-        rows = range(row_start, row_end)
+        rows = _axis_rows_only(spans, range(row_start, row_end))
         x_start = int(np.median([spans[r][0] for r in rows]))
         x_end = int(np.median([spans[r][1] for r in rows]))
-        lines.append((row_start, row_end - 1, x_start, x_end))
+        lines.append((min(rows), max(rows), x_start, x_end))
     return lines
+
+
+# A row belongs to the same line as the widest row in its group only if its
+# ink run is nearly as long.
+_SAME_LINE_LENGTH_RATIO = 0.85
+
+
+def _axis_rows_only(spans: dict[int, tuple[int, int]], rows) -> list[int]:
+    """Drop rows that only touch the axis line, keeping the line itself.
+
+    On a crowded spectrum the peaks near the baseline merge into a band
+    several rows deep, and every row of that band carries enough ink to
+    look like a line. Taken together with the axis they read as one thick
+    line spanning only the crowded part of the plot, which costs the true
+    axis its ends -- and with them the tick numbers and the calibration.
+
+    The axis is the widest row in the group: it runs the full width of the
+    plot, while the band stops where the peaks stop. Rows far short of it
+    are peaks, not axis.
+    """
+    rows = list(rows)
+    longest = max(spans[r][1] - spans[r][0] for r in rows)
+    keep = [r for r in rows if spans[r][1] - spans[r][0] >= _SAME_LINE_LENGTH_RATIO * longest]
+    return keep or rows
 
 
 def _line_core(ink: np.ndarray, line: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:

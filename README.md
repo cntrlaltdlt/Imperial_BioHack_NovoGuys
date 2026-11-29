@@ -129,6 +129,14 @@ a clear message if Tesseract cannot be found.
 
 Run everything from the repository root. Nothing uses the network.
 
+Everything below, in order, with the format check at the end:
+
+```bash
+./run_submission.sh
+```
+
+Or stage by stage:
+
 ```bash
 # A few images, to check the pipeline works (a few seconds each):
 uv run biohack-extract data/spectra_images/0001.png data/spectra_images/0002.jpg --output outputs/check.mgf
@@ -142,6 +150,9 @@ uv run biohack-identify
 # Those molecules against the five proteins -> submission_files/targets.csv
 # and submission_files/poses/target_<n>.sdf:
 uv run biohack-bind run
+
+# Check the four files are in the shape the brief asks for:
+uv run biohack-check
 ```
 
 `uv run python -m biohack` lists these three stages, and `uv run python -m biohack all`
@@ -169,6 +180,7 @@ cannot pin, and one label read differently shifts the axis calibration for that 
 | Validation of stage 1 | `uv run biohack-validate` | `data/ms_database/library.mgf` | `docs/validation.md` |
 | Check of stage 2 | `uv run biohack-identify --evaluate` | `data/ms_database/library.mgf` | accuracy on held-out library spectra, printed |
 | Check of stage 3 | `uv run biohack-bind redock` | `data/proteins/` | the engine re-docking known cofactors, printed |
+| Submission format check | `uv run biohack-check` | `submission_files/`, `data/proteins/pockets.csv` | pass/fail per rule, printed; non-zero exit on failure |
 | Accuracy of stage 1 | `uv run biohack-audit` | `submission_files/spectra.mgf`, `data/ms_database/library.mgf` | peak accuracy against confident library matches, printed |
 
 **1. Images to spectra** (`src/biohack/extract/`). For each image: find the axes and split
