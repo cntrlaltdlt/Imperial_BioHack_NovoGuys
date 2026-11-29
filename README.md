@@ -125,6 +125,30 @@ The extractor looks for `tesseract` on `PATH`, then in the default install folde
 yours is somewhere else, set `TESSERACT_CMD` to its full path. Every command stops with
 a clear message if Tesseract cannot be found.
 
+### Browse the results
+
+Launch NovaGuys from the repository root and open [the local workspace](http://127.0.0.1:8000).
+
+```bash
+uv run biohack-web
+```
+
+Select a ranked spectrum on the overview to preview its peaks, then choose **Inspect**
+for the structure, metadata and peak list. When the original figure is available,
+expand **Source image & extraction** to run the extractor on it and download the MGF.
+**Protein targets** shows the ranked candidates and rotatable saved ligand pose.
+**Export results** downloads the MGF, CSVs and available poses together.
+
+Choose **Present project** on the overview for the five-chapter live demo, from
+reading a synthetic figure to inspecting a predicted binder. Use the arrow keys
+to advance. The [two-minute presenter script](docs/frontend_demo.md) pairs each
+screen with a speaking cue.
+
+The browser reads `submission_files/` at startup. Restart it after regenerating
+the submission. To explore the small example dataset, use
+`uv run biohack-web --submission submission_files/example_submission_files`.
+Pass `--port` to change the port or `--images` to point to a different image folder.
+
 ### Reproduce
 
 Run everything from the repository root. Nothing uses the network.
